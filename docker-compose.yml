@@ -4,7 +4,8 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: podcast
-      POSTGRES_PASSWORD: podcast
+      # o padrao 'podcast' serve ao desenvolvimento; em producao defina POSTGRES_PASSWORD no .env
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-podcast}
       POSTGRES_DB: podcast
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -15,5 +16,86 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://podcast:${POSTGRES_PASSWORD:-podcast}@postgres:5432/podcast
+      MEDIA_DIR: /data/media
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      TRUST_PROXY: "true"
+      NODE_ENV: production
+    volumes:
+      - media:/data/media
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  admin:
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/admin/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  pwa:
+    build:
+      context: .
+      dockerfile: apps/pwa/Dockerfile
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  gateway:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      admin:
+        condition: service_healthy
+      pwa:
+        condition: service_healthy
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "${GATEWAY_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/gateway-health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Tunel Cloudflare (opcional): docker compose --profile tunnel up -d
+  # No Cloudflare, aponte o servico do tunel para http://gateway:80
+  cloudflared:
+    image: cloudflare/cloudflared
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    depends_on:
+      gateway:
+        condition: service_healthy
+
 volumes:
   pgdata:
+  media:
