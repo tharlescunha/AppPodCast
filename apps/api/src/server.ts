@@ -1,10 +1,12 @@
 import { loadConfig } from './config.js';
 import { buildApp } from './app.js';
+import { seedAdmin } from './auth/seed.js';
 import { runMigrations } from './db/migrate.js';
 
 const config = loadConfig(process.env);
 await runMigrations(config.databaseUrl);
 const app = await buildApp(config);
+await seedAdmin(app.db, config);
 
 const shutdown = async () => {
   await app.close();

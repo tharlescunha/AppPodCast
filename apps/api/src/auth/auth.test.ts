@@ -1,0 +1,136 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { createTestApp } from '../test/helpers.js';
+import { sessions, users } from '../db/schema.js';
+import { hashPassword, verifyPassword } from './password.js';
+import { seedAdmin } from './seed.js';
+
+type T = Awaited<ReturnType<typeof createTestApp>>;
+
+const creds = { username: 'admin', password: 'senha-de-teste' };
+
+function post(app: FastifyInstance, body: unknown, headers: Record<string, string> = {}) {
+  return app.inject({ method: 'POST', url: '/api/auth/login', payload: body as object, headers });
+}
+
+describe('password', () => {
+  it('gera hash argon2id e verifica', async () => {
+    const h = await hashPassword('abc');
+    expect(h.startsWith('$argon2id$')).toBe(true);
+    expect(await verifyPassword(h, 'abc')).toBe(true);
+    expect(await verifyPassword(h, 'abd')).toBe(false);
+    expect(await verifyPassword('lixo', 'abc')).toBe(false);
+  });
+});
+
+describe('auth', () => {
+  let t: T;
+  beforeAll(async () => {
+    t = await createTestApp();
+    t.app.get('/api/protegida', { preHandler: t.app.requireAuth }, async () => ({ ok: true }));
+  });
+  afterAll(async () => {
+    await t.app.close();
+  });
+  beforeEach(async () => {
+    await t.reset();
+    await seedAdmin(t.app.db, t.app.config);
+  });
+
+  it('login correto → 200 com cookie HttpOnly e hash no banco', async () => {
+    const res = await post(t.app, creds);
+    expect(res.statusCode).toBe(200);
+    const cookie = String(res.headers['set-cookie']);
+    expect(cookie).toMatch(/^session=/);
+    expect(cookie).toMatch(/HttpOnly/i);
+    expect(cookie).toMatch(/SameSite=Lax/i);
+    expect(cookie).toMatch(/Max-Age=7776000/i);
+    expect(cookie).not.toMatch(/Secure/i);
+    const token = /^session=([^;]+)/.exec(cookie)![1]!;
+    const rows = await t.app.db.select().from(sessions);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).not.toBe(token);
+    expect(rows[0]!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 89 * 86400_000);
+  });
+
+  it('senha errada → 401; corpo inválido → 400', async () => {
+    const res = await post(t.app, { username: 'admin', password: 'errada' });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'invalid_credentials' });
+    expect((await post(t.app, { username: 'admin' })).statusCode).toBe(400);
+  });
+
+  it('/me sem cookie → 401, com cookie → 200', async () => {
+    const sem = await t.app.inject({ method: 'GET', url: '/api/auth/me' });
+    expect(sem.statusCode).toBe(401);
+    expect(sem.json()).toEqual({ error: 'unauthorized' });
+    const cookie = await t.login();
+    const com = await t.app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+    expect(com.statusCode).toBe(200);
+    expect(com.json()).toEqual({ username: 'admin' });
+  });
+
+  it('requireAuth protege rotas de outros módulos', async () => {
+    expect((await t.app.inject({ method: 'GET', url: '/api/protegida' })).statusCode).toBe(401);
+    const cookie = await t.login();
+    const res = await t.app.inject({ method: 'GET', url: '/api/protegida', headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('Secure só com x-forwarded-proto: https', async () => {
+    const res = await post(t.app, creds, { 'x-forwarded-proto': 'https' });
+    expect(String(res.headers['set-cookie'])).toMatch(/Secure/i);
+  });
+
+  it('logout invalida o cookie antigo', async () => {
+    const cookie = await t.login();
+    const out = await t.app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
+    expect(out.statusCode).toBe(200);
+    expect(String(out.headers['set-cookie'])).toMatch(/Max-Age=0/i);
+    const me = await t.app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+    expect(me.statusCode).toBe(401);
+  });
+
+  it('sessão expirada → 401', async () => {
+    const cookie = await t.login();
+    await t.app.db.update(sessions).set({ expiresAt: new Date(Date.now() - 1000) });
+    const me = await t.app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+    expect(me.statusCode).toBe(401);
+  });
+
+  it('logins bem-sucedidos nunca consomem o limite', async () => {
+    for (let i = 0; i < 10; i++) await t.login();
+    expect((await post(t.app, creds)).statusCode).toBe(200);
+  });
+
+  it('seedAdmin duas vezes deixa 1 usuário e não altera a senha', async () => {
+    await seedAdmin(t.app.db, t.app.config);
+    await seedAdmin(t.app.db, { ...t.app.config, adminPassword: 'outra' });
+    const rows = await t.app.db.select().from(users).where(eq(users.username, 'admin'));
+    expect(rows).toHaveLength(1);
+    expect(await verifyPassword(rows[0]!.passwordHash, creds.password)).toBe(true);
+  });
+});
+
+describe('rate limit do login', () => {
+  let t: T;
+  beforeAll(async () => {
+    t = await createTestApp();
+  });
+  afterAll(async () => {
+    await t.app.close();
+  });
+
+  it('6ª tentativa errada em 1 minuto → 429', async () => {
+    await t.reset();
+    await seedAdmin(t.app.db, t.app.config);
+    const bad = { username: 'admin', password: 'errada' };
+    for (let i = 0; i < 5; i++) expect((await post(t.app, bad)).statusCode).toBe(401);
+    const sexta = await post(t.app, bad);
+    expect(sexta.statusCode).toBe(429);
+    expect(sexta.json()).toEqual({ error: 'too_many_attempts' });
+    // mesmo com a senha certa, segue bloqueado enquanto a janela não passa
+    expect((await post(t.app, creds)).statusCode).toBe(429);
+  });
+});

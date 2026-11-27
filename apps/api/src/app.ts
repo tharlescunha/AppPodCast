@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { sql } from 'drizzle-orm';
 import type { Config } from './config.js';
+import { authRoutes } from './auth/routes.js';
 import { createDb, type Db } from './db/client.js';
 
 declare module 'fastify' {
@@ -19,6 +20,9 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   app.addHook('onClose', async () => {
     await client.end();
   });
+
+  // chamada direta (sem encapsulamento) para que app.requireAuth fique visível aos demais módulos
+  await authRoutes(app);
 
   app.get('/api/health', async (_req, reply) => {
     try {

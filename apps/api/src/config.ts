@@ -12,6 +12,8 @@ const envSchema = z.object({
   FFMPEG_PATH: z.string().min(1).default('ffmpeg'),
   FFPROBE_PATH: z.string().min(1).default('ffprobe'),
   LOG_LEVEL: z.enum(logLevels).default('info'),
+  LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(5),
+  LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1).default(60_000),
 });
 
 export interface Config {
@@ -24,6 +26,9 @@ export interface Config {
   ffmpegPath: string;
   ffprobePath: string;
   logLevel: (typeof logLevels)[number];
+  /** Falhas de login permitidas por IP na janela; a seguinte recebe 429. */
+  loginRateLimitMax: number;
+  loginRateLimitWindowMs: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -45,5 +50,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ffmpegPath: e.FFMPEG_PATH,
     ffprobePath: e.FFPROBE_PATH,
     logLevel: e.LOG_LEVEL,
+    loginRateLimitMax: e.LOGIN_RATE_LIMIT_MAX,
+    loginRateLimitWindowMs: e.LOGIN_RATE_LIMIT_WINDOW_MS,
   };
 }

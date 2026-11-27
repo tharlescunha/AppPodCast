@@ -9,10 +9,12 @@
     "test": "vitest run",
     "build": "tsc --noEmit -p tsconfig.json",
     "lint": "tsc --noEmit -p tsconfig.json",
+    "set-password": "tsx src/cli/set-password.ts",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
     "@appodcast/shared": "*",
+    "argon2": "^0.45.2",
     "drizzle-orm": "^0.36.4",
     "fastify": "^5.1.0",
     "postgres": "^3.4.5",

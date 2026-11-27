@@ -49,7 +49,7 @@ describe('test helpers', () => {
       const { sql } = await import('drizzle-orm');
       const r = await t.app.db.execute(sql`select unaccent('ação') as v`);
       expect((r as unknown as Array<{ v: string }>)[0]?.v).toBe('acao');
-      await expect(t.login()).rejects.toThrow(/Task 3/);
+      expect(await t.login()).toMatch(/^session=.+/);
     } finally {
       await t.app.close();
     }

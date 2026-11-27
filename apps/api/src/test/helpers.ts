@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
 import type { Config } from '../config.js';
+import { seedAdmin } from '../auth/seed.js';
 import { runMigrations } from '../db/migrate.js';
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://podcast:podcast@127.0.0.1:55433/podcast_test';
@@ -27,6 +28,8 @@ export async function createTestApp(): Promise<{
     ffmpegPath: process.env.FFMPEG_PATH ?? 'ffmpeg',
     ffprobePath: process.env.FFPROBE_PATH ?? 'ffprobe',
     logLevel: 'silent',
+    loginRateLimitMax: 5,
+    loginRateLimitWindowMs: 60_000,
   };
   const app = await buildApp(config);
   app.addHook('onClose', async () => {
@@ -36,7 +39,16 @@ export async function createTestApp(): Promise<{
   return {
     app,
     async login() {
-      throw new Error('login() é implementado na Task 3');
+      await seedAdmin(app.db, config);
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: config.adminUsername, password: config.adminPassword },
+      });
+      if (res.statusCode !== 200) throw new Error(`login() falhou: ${res.statusCode} ${res.body}`);
+      const set = res.headers['set-cookie'];
+      const raw = Array.isArray(set) ? set[0] : set;
+      return String(raw).split(';')[0]!;
     },
     async reset() {
       await app.db.execute(
