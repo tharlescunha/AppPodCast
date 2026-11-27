@@ -1,0 +1,88 @@
+import {
+  bigint,
+  boolean,
+  index,
+  integer,
+  pgTable,
+  real,
+  text,
+  timestamp,
+  uuid,
+} from 'drizzle-orm/pg-core';
+
+export const episodeStates = ['uploading', 'processing', 'draft', 'published', 'error'] as const;
+
+const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
+
+export const users = pgTable('users', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  username: text('username').notNull().unique(),
+  passwordHash: text('password_hash').notNull(),
+  createdAt: createdAt(),
+});
+
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: createdAt(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [index('sessions_user_id_idx').on(t.userId)],
+);
+
+export const topics = pgTable('topics', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  coverPath: text('cover_path'),
+  order: integer('order').notNull().default(0),
+  createdAt: createdAt(),
+});
+
+export const episodes = pgTable(
+  'episodes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    topicId: uuid('topic_id').references(() => topics.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    notes: text('notes').notNull().default(''),
+    state: text('state', { enum: episodeStates }).notNull().default('uploading'),
+    errorMessage: text('error_message'),
+    audioPath: text('audio_path'),
+    mime: text('mime').notNull().default(''),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull().default(0),
+    durationSeconds: real('duration_seconds'),
+    coverPath: text('cover_path'),
+    order: integer('order').notNull().default(0),
+    audioVersion: text('audio_version').notNull().default('1'),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('episodes_topic_id_idx').on(t.topicId), index('episodes_state_idx').on(t.state)],
+);
+
+export const uploads = pgTable('uploads', {
+  uploadId: uuid('upload_id').primaryKey().defaultRandom(),
+  episodeId: uuid('episode_id').references(() => episodes.id, { onDelete: 'cascade' }),
+  filename: text('filename').notNull(),
+  size: bigint('size', { mode: 'number' }).notNull(),
+  partCount: integer('part_count').notNull(),
+  createdAt: createdAt(),
+  lastActivityAt: timestamp('last_activity_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const progress = pgTable('progress', {
+  episodeId: uuid('episode_id')
+    .primaryKey()
+    .references(() => episodes.id, { onDelete: 'cascade' }),
+  positionSeconds: real('position_seconds').notNull().default(0),
+  completed: boolean('completed').notNull().default(false),
+  playCount: integer('play_count').notNull().default(0),
+  clientUpdatedAt: bigint('client_updated_at', { mode: 'number' }).notNull().default(0),
+  lastPlayedAt: timestamp('last_played_at', { withTimezone: true }).notNull().defaultNow(),
+});
