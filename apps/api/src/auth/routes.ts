@@ -2,7 +2,7 @@ import { loginSchema } from '@appodcast/shared';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { users } from '../db/schema.js';
-import { verifyPassword } from './password.js';
+import { hashPassword, verifyPassword } from './password.js';
 import { FailureLimiter } from './rate-limit.js';
 import {
   clearSessionCookie,
@@ -21,6 +21,9 @@ declare module 'fastify' {
     user?: { id: string; username: string };
   }
 }
+
+// hash argon2id descartável, mesmos parâmetros dos hashes reais
+const dummyHash = hashPassword('senha-descartavel-sem-uso');
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
   const limiter = new FailureLimiter(
@@ -41,16 +44,26 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/auth/login', async (req, reply) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_body' });
-    if (limiter.isBlocked(req.ip)) {
+    const ticket = limiter.reserve(req.ip);
+    if (ticket === null) {
       return reply.code(429).send({ error: 'too_many_attempts' });
     }
     const { username, password } = parsed.data;
-    const [user] = await app.db.select().from(users).where(eq(users.username, username)).limit(1);
-    const ok = user ? await verifyPassword(user.passwordHash, password) : false;
+    let user: typeof users.$inferSelect | undefined;
+    let ok = false;
+    try {
+      [user] = await app.db.select().from(users).where(eq(users.username, username)).limit(1);
+      // usuário inexistente também paga o custo do argon2 (evita revelar o usuário pelo tempo)
+      ok = await verifyPassword(user ? user.passwordHash : await dummyHash, password);
+      if (!user) ok = false;
+    } catch (err) {
+      limiter.release(req.ip, ticket);
+      throw err;
+    }
     if (!user || !ok) {
-      limiter.recordFailure(req.ip);
       return reply.code(401).send({ error: 'invalid_credentials' });
     }
+    limiter.release(req.ip, ticket);
     const token = await createSession(app.db, user.id);
     setSessionCookie(req, reply, token);
     return { username: user.username };

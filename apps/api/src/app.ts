@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { sql } from 'drizzle-orm';
 import type { Config } from './config.js';
 import { authRoutes } from './auth/routes.js';
@@ -12,7 +12,12 @@ declare module 'fastify' {
 }
 
 export async function buildApp(config: Config): Promise<FastifyInstance> {
-  const app = Fastify({ logger: { level: config.logLevel } });
+  const opts: FastifyServerOptions = {
+    logger: { level: config.logLevel },
+    // Fastify aceita número de saltos em runtime, mas a tipagem não o lista
+    trustProxy: config.trustProxy as FastifyServerOptions['trustProxy'],
+  };
+  const app = Fastify(opts);
   const { db, sql: client } = createDb(config.databaseUrl);
 
   app.decorate('db', db);

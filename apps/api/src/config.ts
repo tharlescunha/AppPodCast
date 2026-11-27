@@ -12,6 +12,19 @@ const envSchema = z.object({
   FFMPEG_PATH: z.string().min(1).default('ffmpeg'),
   FFPROBE_PATH: z.string().min(1).default('ffprobe'),
   LOG_LEVEL: z.enum(logLevels).default('info'),
+  // 'true' | 'false' | número de saltos. O gateway (nginx) DEVE sobrescrever X-Forwarded-For
+  // com o IP real do cliente; só então 'true' é seguro (senão o cliente forja o IP).
+  TRUST_PROXY: z
+    .string()
+    .default('false')
+    .transform((v, ctx): boolean | number => {
+      const s = v.trim().toLowerCase();
+      if (s === 'true') return true;
+      if (s === 'false' || s === '') return false;
+      if (/^[1-9]d*$/.test(s)) return Number(s);
+      ctx.addIssue({ code: 'custom', message: "use 'true', 'false' ou um inteiro positivo" });
+      return z.NEVER;
+    }),
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(5),
   LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1).default(60_000),
 });
@@ -26,6 +39,8 @@ export interface Config {
   ffmpegPath: string;
   ffprobePath: string;
   logLevel: (typeof logLevels)[number];
+  /** Repassado ao Fastify (req.ip via X-Forwarded-For). Ver comentário em TRUST_PROXY. */
+  trustProxy: boolean | number;
   /** Falhas de login permitidas por IP na janela; a seguinte recebe 429. */
   loginRateLimitMax: number;
   loginRateLimitWindowMs: number;
@@ -50,6 +65,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ffmpegPath: e.FFMPEG_PATH,
     ffprobePath: e.FFPROBE_PATH,
     logLevel: e.LOG_LEVEL,
+    trustProxy: e.TRUST_PROXY,
     loginRateLimitMax: e.LOGIN_RATE_LIMIT_MAX,
     loginRateLimitWindowMs: e.LOGIN_RATE_LIMIT_WINDOW_MS,
   };

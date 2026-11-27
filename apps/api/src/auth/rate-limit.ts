@@ -15,13 +15,26 @@ export class FailureLimiter {
     return list;
   }
 
-  isBlocked(key: string): boolean {
-    return this.recent(key).length >= this.max;
+  /**
+   * Reserva uma tentativa de forma síncrona (antes de qualquer await). Retorna null se
+   * o limite já foi atingido; senão um ticket para liberar se o login der certo.
+   */
+  reserve(key: string): number | null {
+    const list = this.recent(key);
+    if (list.length >= this.max) return null;
+    let ticket = Date.now();
+    while (list.includes(ticket)) ticket += 0.001;
+    list.push(ticket);
+    this.hits.set(key, list);
+    return ticket;
   }
 
-  recordFailure(key: string): void {
-    const list = this.recent(key);
-    list.push(Date.now());
-    this.hits.set(key, list);
+  /** Devolve a tentativa reservada (login bem-sucedido não consome o orçamento). */
+  release(key: string, ticket: number): void {
+    const list = this.hits.get(key);
+    if (!list) return;
+    const i = list.indexOf(ticket);
+    if (i >= 0) list.splice(i, 1);
+    if (list.length === 0) this.hits.delete(key);
   }
 }

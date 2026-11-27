@@ -134,3 +134,66 @@ describe('rate limit do login', () => {
     expect((await post(t.app, creds)).statusCode).toBe(429);
   });
 });
+
+describe('rate limit: proxy, concorrência e enumeração', () => {
+  const bad = { username: 'admin', password: 'errada' };
+
+  it('com trustProxy usa x-forwarded-for; IP B não é afetado', async () => {
+    const t = await createTestApp({ trustProxy: true });
+    try {
+      await t.reset();
+      await seedAdmin(t.app.db, t.app.config);
+      const a = { 'x-forwarded-for': '203.0.113.1' };
+      const b = { 'x-forwarded-for': '203.0.113.2' };
+      for (let i = 0; i < 5; i++) expect((await post(t.app, bad, a)).statusCode).toBe(401);
+      expect((await post(t.app, bad, a)).statusCode).toBe(429);
+      expect((await post(t.app, bad, b)).statusCode).toBe(401);
+    } finally {
+      await t.app.close();
+    }
+  });
+
+  it('sem trustProxy o x-forwarded-for é ignorado', async () => {
+    const t = await createTestApp({ trustProxy: false });
+    try {
+      await t.reset();
+      await seedAdmin(t.app.db, t.app.config);
+      for (let i = 0; i < 5; i++) {
+        const r = await post(t.app, bad, { 'x-forwarded-for': `203.0.113.${i + 10}` });
+        expect(r.statusCode).toBe(401);
+      }
+      expect((await post(t.app, bad, { 'x-forwarded-for': '203.0.113.99' })).statusCode).toBe(429);
+    } finally {
+      await t.app.close();
+    }
+  });
+
+  it('20 tentativas erradas concorrentes: 5×401 e 15×429', async () => {
+    const t = await createTestApp();
+    try {
+      await t.reset();
+      await seedAdmin(t.app.db, t.app.config);
+      const res = await Promise.all(Array.from({ length: 20 }, () => post(t.app, bad)));
+      const codes = res.map((r) => r.statusCode);
+      expect(codes.filter((c) => c === 401)).toHaveLength(5);
+      expect(codes.filter((c) => c === 429)).toHaveLength(15);
+    } finally {
+      await t.app.close();
+    }
+  });
+
+  it('usuário inexistente e senha errada dão a mesma resposta', async () => {
+    const t = await createTestApp();
+    try {
+      await t.reset();
+      await seedAdmin(t.app.db, t.app.config);
+      const x = await post(t.app, { username: 'fantasma', password: 'errada' });
+      const y = await post(t.app, bad);
+      expect(x.statusCode).toBe(401);
+      expect(y.statusCode).toBe(401);
+      expect(x.body).toBe(y.body);
+    } finally {
+      await t.app.close();
+    }
+  });
+});

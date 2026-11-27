@@ -10,7 +10,7 @@ import { runMigrations } from '../db/migrate.js';
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://podcast:podcast@127.0.0.1:55433/podcast_test';
 
-export async function createTestApp(): Promise<{
+export async function createTestApp(overrides: Partial<Config> = {}): Promise<{
   app: FastifyInstance;
   login(): Promise<string>;
   reset(): Promise<void>;
@@ -28,8 +28,10 @@ export async function createTestApp(): Promise<{
     ffmpegPath: process.env.FFMPEG_PATH ?? 'ffmpeg',
     ffprobePath: process.env.FFPROBE_PATH ?? 'ffprobe',
     logLevel: 'silent',
+    trustProxy: false,
     loginRateLimitMax: 5,
     loginRateLimitWindowMs: 60_000,
+    ...overrides,
   };
   const app = await buildApp(config);
   app.addHook('onClose', async () => {
