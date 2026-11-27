@@ -1,0 +1,316 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { access, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { eq } from 'drizzle-orm';
+import { createTestApp, insertEpisode } from '../test/helpers.js';
+import { episodes, progress, topics } from '../db/schema.js';
+import { listenStatus } from './listen-status.js';
+
+type T = Awaited<ReturnType<typeof createTestApp>>;
+
+function multipart(filename: string, contentType: string, data: Buffer) {
+  const boundary = '----appodcasttest';
+  const head = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
+      `Content-Type: ${contentType}\r\n\r\n`,
+  );
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
+  return {
+    payload: Buffer.concat([head, data, tail]),
+    headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+  };
+}
+
+const png = () =>
+  sharp({ create: { width: 300, height: 200, channels: 3, background: '#c33' } })
+    .png()
+    .toBuffer();
+
+const exists = (p: string) =>
+  access(p).then(
+    () => true,
+    () => false,
+  );
+
+describe('listenStatus', () => {
+  it('heard / inprogress / unheard', () => {
+    expect(listenStatus(null, 100)).toBe('unheard');
+    expect(listenStatus({ positionSeconds: 0, completed: false }, 100)).toBe('unheard');
+    expect(listenStatus({ positionSeconds: 5, completed: false }, 100)).toBe('inprogress');
+    expect(listenStatus({ positionSeconds: 5, completed: true }, 100)).toBe('heard');
+  });
+});
+
+describe('episódios', () => {
+  let t: T;
+  let cookie: string;
+  beforeAll(async () => {
+    t = await createTestApp();
+  });
+  afterAll(async () => {
+    await t.app.close();
+  });
+  beforeEach(async () => {
+    await t.reset();
+    await rm(join(t.app.config.mediaDir, 'covers'), { recursive: true, force: true });
+    await rm(join(t.app.config.mediaDir, 'audio'), { recursive: true, force: true });
+    cookie = await t.login();
+  });
+
+  const db = () => t.app.db;
+  const ep = (o: Partial<typeof episodes.$inferInsert> = {}) => insertEpisode(db(), o);
+  const get = (url: string) => t.app.inject({ method: 'GET', url, headers: { cookie } });
+  const patch = (id: string, payload: unknown) =>
+    t.app.inject({ method: 'PATCH', url: `/api/episodes/${id}`, headers: { cookie }, payload: payload as object });
+  const list = async (qs = '') => {
+    const res = await get(`/api/episodes${qs}`);
+    expect(res.statusCode).toBe(200);
+    return (res.json() as { items: { id: string; title: string; listenStatus: string }[] }).items;
+  };
+  const mkTopic = async (name = 'Tema') => {
+    const [row] = await db().insert(topics).values({ name }).returning();
+    return row!;
+  };
+
+  it('exige login em todas as rotas de episódio', async () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const calls: [string, string][] = [
+      ['GET', '/api/episodes'],
+      ['GET', `/api/episodes/${id}`],
+      ['PATCH', `/api/episodes/${id}`],
+      ['DELETE', `/api/episodes/${id}`],
+      ['PUT', `/api/episodes/${id}/cover`],
+      ['GET', `/api/episodes/${id}/cover`],
+      ['POST', `/api/topics/${id}/reorder`],
+      ['GET', '/api/stats'],
+    ];
+    for (const [method, url] of calls) {
+      const res = await t.app.inject({ method: method as 'GET', url });
+      expect(res.statusCode, `${method} ${url}`).toBe(401);
+      expect(res.json()).toEqual({ error: 'unauthorized' });
+    }
+  });
+
+  it('rascunho não aparece sem includeDrafts', async () => {
+    await ep({ title: 'Publicado', state: 'published' });
+    await ep({ title: 'Rascunho', state: 'draft' });
+    await ep({ title: 'Processando', state: 'processing' });
+    expect((await list()).map((e) => e.title)).toEqual(['Publicado']);
+    const all = (await list('?includeDrafts=true')).map((e) => e.title).sort();
+    expect(all).toEqual(['Processando', 'Publicado', 'Rascunho']);
+  });
+
+  it('status filtra pelo progresso (LEFT JOIN)', async () => {
+    const a = await ep({ title: 'sem progresso' });
+    const b = await ep({ title: 'começado' });
+    const c = await ep({ title: 'ouvido' });
+    const d = await ep({ title: 'zerado' });
+    await db().insert(progress).values([
+      { episodeId: b.id, positionSeconds: 30 },
+      { episodeId: c.id, positionSeconds: 100, completed: true },
+      { episodeId: d.id, positionSeconds: 0 },
+    ]);
+    const titles = async (s: string) => (await list(`?status=${s}`)).map((e) => e.title).sort();
+    expect(await titles('unheard')).toEqual(['sem progresso', 'zerado']);
+    expect(await titles('inprogress')).toEqual(['começado']);
+    expect(await titles('heard')).toEqual(['ouvido']);
+    expect(a.id).toBeTruthy();
+    const items = await list();
+    expect(items.find((e) => e.title === 'ouvido')?.listenStatus).toBe('heard');
+    expect(items.find((e) => e.title === 'começado')?.listenStatus).toBe('inprogress');
+    expect((await get('/api/episodes?status=xyz')).statusCode).toBe(422);
+  });
+
+  it('título com 201 caracteres → 422; 200 com emoji → ok e inalterado', async () => {
+    const e = await ep();
+    expect((await patch(e.id, { title: 'a'.repeat(201) })).statusCode).toBe(422);
+    expect((await patch(e.id, { title: '🎧'.repeat(201) })).statusCode).toBe(422);
+    const title = '🎙️' + 'é'.repeat(198);
+    expect([...title].length).toBeLessThanOrEqual(200);
+    const res = await patch(e.id, { title });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().title).toBe(title);
+    const emojis = '🎧'.repeat(200);
+    expect((await patch(e.id, { title: emojis })).statusCode).toBe(200);
+    expect((await get(`/api/episodes/${e.id}`)).json().title).toBe(emojis);
+  });
+
+  it('q=cafe acha "Café" (sem acento/caixa) e trata curingas como literais', async () => {
+    await ep({ title: 'Café da manhã' });
+    await ep({ title: 'Outro', description: 'falamos de CAFÉ aqui' });
+    await ep({ title: 'Chá' });
+    await ep({ title: '100% real' });
+    expect((await list('?q=cafe')).map((e) => e.title).sort()).toEqual(['Café da manhã', 'Outro']);
+    expect((await list('?q=CAFÉ')).length).toBe(2);
+    expect((await list('?q=%25')).map((e) => e.title)).toEqual(['100% real']);
+    expect(await list('?q=_')).toEqual([]);
+    expect(await list('?q=%5C')).toEqual([]);
+  });
+
+  it('reordenar muda a ordem de GET ?topicId=', async () => {
+    const topic = await mkTopic();
+    const a = await ep({ title: 'A', topicId: topic.id, order: 0 });
+    const b = await ep({ title: 'B', topicId: topic.id, order: 1 });
+    const c = await ep({ title: 'C', topicId: topic.id, order: 2 });
+    expect((await list(`?topicId=${topic.id}`)).map((e) => e.title)).toEqual(['A', 'B', 'C']);
+    const res = await t.app.inject({
+      method: 'POST',
+      url: `/api/topics/${topic.id}/reorder`,
+      headers: { cookie },
+      payload: { episodeIds: [c.id, a.id, b.id] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect((await list(`?topicId=${topic.id}`)).map((e) => e.title)).toEqual(['C', 'A', 'B']);
+    // episódio de outro tema → 422; tema inexistente → 404
+    const other = await ep({ title: 'X' });
+    const bad = await t.app.inject({
+      method: 'POST',
+      url: `/api/topics/${topic.id}/reorder`,
+      headers: { cookie },
+      payload: { episodeIds: [other.id] },
+    });
+    expect(bad.statusCode).toBe(422);
+    const missing = await t.app.inject({
+      method: 'POST',
+      url: '/api/topics/00000000-0000-4000-8000-000000000009/reorder',
+      headers: { cookie },
+      payload: { episodeIds: [] },
+    });
+    expect(missing.statusCode).toBe(404);
+  });
+
+  it('topicId=none lista episódios sem tema', async () => {
+    const topic = await mkTopic();
+    await ep({ title: 'Com tema', topicId: topic.id });
+    await ep({ title: 'Sem tema' });
+    expect((await list('?topicId=none')).map((e) => e.title)).toEqual(['Sem tema']);
+    expect((await get('/api/episodes?topicId=abc')).statusCode).toBe(422);
+  });
+
+  it('sem filtro de tema ordena por createdAt decrescente', async () => {
+    await ep({ title: 'velho', createdAt: new Date('2026-01-01') });
+    await ep({ title: 'novo', createdAt: new Date('2026-06-01') });
+    expect((await list()).map((e) => e.title)).toEqual(['novo', 'velho']);
+  });
+
+  it('DELETE remove linha, áudio, capas e progresso (cascata)', async () => {
+    const mediaDir = t.app.config.mediaDir;
+    const e = await insertEpisode(db(), { title: 'Apagar' }, { mediaDir, withAudio: true });
+    await db().insert(progress).values({ episodeId: e.id, positionSeconds: 10 });
+    const m = multipart('c.png', 'image/png', await png());
+    const up = await t.app.inject({
+      method: 'PUT',
+      url: `/api/episodes/${e.id}/cover`,
+      headers: { cookie, ...m.headers },
+      payload: m.payload,
+    });
+    expect(up.statusCode).toBe(200);
+    const audio = join(mediaDir, e.audioPath!);
+    const cover = join(mediaDir, 'covers', 'episode', `${e.id}-512.webp`);
+    expect(await exists(audio)).toBe(true);
+    expect(await exists(cover)).toBe(true);
+
+    const res = await t.app.inject({ method: 'DELETE', url: `/api/episodes/${e.id}`, headers: { cookie } });
+    expect(res.statusCode).toBe(204);
+    expect(await exists(audio)).toBe(false);
+    expect(await exists(cover)).toBe(false);
+    expect(await db().select().from(episodes).where(eq(episodes.id, e.id))).toHaveLength(0);
+    expect(await db().select().from(progress).where(eq(progress.episodeId, e.id))).toHaveLength(0);
+    expect((await get(`/api/episodes/${e.id}`)).statusCode).toBe(404);
+    expect(
+      (await t.app.inject({ method: 'DELETE', url: `/api/episodes/${e.id}`, headers: { cookie } })).statusCode,
+    ).toBe(404);
+  });
+
+  it('PATCH state: processing → 409; draft ↔ published ok; valor inválido → 422', async () => {
+    const processing = await ep({ state: 'processing' });
+    expect((await patch(processing.id, { state: 'published' })).statusCode).toBe(409);
+    const errored = await ep({ state: 'error' });
+    expect((await patch(errored.id, { state: 'draft' })).statusCode).toBe(409);
+    const draft = await ep({ state: 'draft' });
+    const pub = await patch(draft.id, { state: 'published' });
+    expect(pub.statusCode).toBe(200);
+    expect(pub.json().state).toBe('published');
+    expect((await patch(draft.id, { state: 'draft' })).json().state).toBe('draft');
+    expect((await patch(draft.id, { state: 'processing' })).statusCode).toBe(422);
+    // sem state, episódio em processamento ainda pode ter o título editado
+    expect((await patch(processing.id, { title: 'Novo' })).statusCode).toBe(200);
+  });
+
+  it('PATCH topicId: tema inexistente → 422; troca vai para o fim do tema', async () => {
+    const topic = await mkTopic();
+    await ep({ topicId: topic.id, order: 4 });
+    const e = await ep();
+    expect(
+      (await patch(e.id, { topicId: '00000000-0000-4000-8000-000000000009' })).statusCode,
+    ).toBe(422);
+    const res = await patch(e.id, { topicId: topic.id });
+    expect(res.json().topicId).toBe(topic.id);
+    expect(res.json().order).toBe(5);
+  });
+
+  it('stats: heardPercent com 1 de 4 ouvidos = 25 e conta só publicados', async () => {
+    const a = await ep({ durationSeconds: 100, sizeBytes: 1000 });
+    await ep({ durationSeconds: 50, sizeBytes: 500 });
+    await ep({ durationSeconds: 25, sizeBytes: 250 });
+    await ep({ durationSeconds: 25, sizeBytes: 250 });
+    await ep({ state: 'draft', durationSeconds: 999, sizeBytes: 9999 });
+    await db().insert(progress).values({ episodeId: a.id, positionSeconds: 100, completed: true });
+    const res = await get('/api/stats');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ episodes: 4, totalSeconds: 200, totalBytes: 2000, heardPercent: 25 });
+  });
+
+  it('stats sem episódios → zeros', async () => {
+    expect((await get('/api/stats')).json()).toEqual({
+      episodes: 0,
+      totalSeconds: 0,
+      totalBytes: 0,
+      heardPercent: 0,
+    });
+  });
+
+  it('capa do episódio: PUT/GET e fallback para a capa do tema', async () => {
+    const topic = await mkTopic();
+    const m0 = multipart('t.png', 'image/png', await png());
+    await t.app.inject({
+      method: 'PUT',
+      url: `/api/topics/${topic.id}/cover`,
+      headers: { cookie, ...m0.headers },
+      payload: m0.payload,
+    });
+    const e = await ep({ topicId: topic.id });
+    const fallback = await get(`/api/episodes/${e.id}/cover?size=256`);
+    expect(fallback.statusCode).toBe(200);
+    expect(fallback.headers['content-type']).toBe('image/webp');
+
+    const noTopic = await ep();
+    expect((await get(`/api/episodes/${noTopic.id}/cover`)).statusCode).toBe(404);
+
+    const m = multipart('e.png', 'image/png', await png());
+    const up = await t.app.inject({
+      method: 'PUT',
+      url: `/api/episodes/${e.id}/cover`,
+      headers: { cookie, ...m.headers },
+      payload: m.payload,
+    });
+    expect(up.statusCode).toBe(200);
+    expect(up.json().coverUrl).toMatch(new RegExp(`^/api/episodes/${e.id}/cover\\?size=512&v=\\d+$`));
+    expect((await get(`/api/episodes/${e.id}/cover`)).statusCode).toBe(200);
+
+    const bad = multipart('x.png', 'image/png', Buffer.from('nao e imagem'));
+    const res = await t.app.inject({
+      method: 'PUT',
+      url: `/api/episodes/${e.id}/cover`,
+      headers: { cookie, ...bad.headers },
+      payload: bad.payload,
+    });
+    expect(res.statusCode).toBe(422);
+  });
+
+  it('GET /api/episodes/:id: 404 para id inexistente ou inválido', async () => {
+    expect((await get('/api/episodes/00000000-0000-4000-8000-000000000009')).statusCode).toBe(404);
+    expect((await get('/api/episodes/abc')).statusCode).toBe(404);
+  });
+});

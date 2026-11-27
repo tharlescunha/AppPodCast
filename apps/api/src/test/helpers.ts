@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
@@ -7,6 +8,8 @@ import { buildApp } from '../app.js';
 import type { Config } from '../config.js';
 import { seedAdmin } from '../auth/seed.js';
 import { runMigrations } from '../db/migrate.js';
+import type { Db } from '../db/client.js';
+import { episodes } from '../db/schema.js';
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://podcast:podcast@127.0.0.1:55433/podcast_test';
 
@@ -58,4 +61,27 @@ export async function createTestApp(overrides: Partial<Config> = {}): Promise<{
       );
     },
   };
+}
+
+/**
+ * Insere um episódio direto no banco (o upload só chega na Task 6). Com `withAudio`,
+ * grava um arquivo qualquer em mediaDir/audio/<id>.mp3 e preenche audioPath.
+ */
+export async function insertEpisode(
+  db: Db,
+  overrides: Partial<typeof episodes.$inferInsert> = {},
+  opts: { mediaDir?: string; withAudio?: boolean } = {},
+): Promise<typeof episodes.$inferSelect> {
+  const id = overrides.id ?? randomUUID();
+  let audioPath = overrides.audioPath ?? null;
+  if (opts.withAudio && opts.mediaDir) {
+    audioPath = `audio/${id}.mp3`;
+    await mkdir(join(opts.mediaDir, 'audio'), { recursive: true });
+    await writeFile(join(opts.mediaDir, audioPath), Buffer.from('audio-falso'));
+  }
+  const [row] = await db
+    .insert(episodes)
+    .values({ title: 'Episódio', state: 'published', ...overrides, id, audioPath })
+    .returning();
+  return row!;
 }

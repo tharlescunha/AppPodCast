@@ -1,0 +1,39 @@
+import type { EpisodeDTO, ProgressDTO } from '@appodcast/shared';
+import { coverUrlFor } from '../covers/images.js';
+import type { episodes, progress } from '../db/schema.js';
+import { listenStatus } from './listen-status.js';
+
+export function toProgressDTO(row: typeof progress.$inferSelect): ProgressDTO {
+  return {
+    episodeId: row.episodeId,
+    positionSeconds: row.positionSeconds,
+    completed: row.completed,
+    playCount: row.playCount,
+    clientUpdatedAt: row.clientUpdatedAt,
+    lastPlayedAt: row.lastPlayedAt.toISOString(),
+  };
+}
+
+export function toEpisodeDTO(
+  row: typeof episodes.$inferSelect,
+  progressRow: typeof progress.$inferSelect | null,
+): EpisodeDTO {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    notes: row.notes,
+    topicId: row.topicId,
+    order: row.order,
+    state: row.state,
+    errorMessage: row.errorMessage,
+    durationSeconds: row.durationSeconds,
+    sizeBytes: row.sizeBytes,
+    mime: row.mime,
+    audioVersion: row.audioVersion,
+    coverUrl: coverUrlFor('episode', row.id, row.coverPath),
+    createdAt: row.createdAt.toISOString(),
+    progress: progressRow ? toProgressDTO(progressRow) : null,
+    listenStatus: listenStatus(progressRow, row.durationSeconds),
+  };
+}

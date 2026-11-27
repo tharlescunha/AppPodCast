@@ -1,0 +1,270 @@
+import { createReadStream } from 'node:fs';
+import { access, rm } from 'node:fs/promises';
+import { isAbsolute, relative, resolve } from 'node:path';
+import { episodeUpdateSchema } from '@appodcast/shared';
+import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { z } from 'zod';
+import {
+  COVER_SIZES,
+  InvalidImageError,
+  coverFile,
+  deleteCovers,
+  makeCoverPath,
+  saveCover,
+  type CoverSize,
+} from '../covers/images.js';
+import { episodes, progress, topics } from '../db/schema.js';
+import { toEpisodeDTO } from './dto.js';
+
+const idSchema = z.string().uuid();
+const queryCoverSchema = z.object({
+  size: z.coerce
+    .number()
+    .refine((n): n is CoverSize => (COVER_SIZES as readonly number[]).includes(n))
+    .default(512),
+});
+const listQuerySchema = z.object({
+  status: z.enum(['unheard', 'inprogress', 'heard']).optional(),
+  topicId: z.union([z.literal('none'), z.string().uuid()]).optional(),
+  q: z.string().max(200).optional(),
+  includeDrafts: z.enum(['true', 'false']).optional(),
+});
+const reorderSchema = z.object({ episodeIds: z.array(z.string().uuid()) });
+
+function validationError(reply: FastifyReply, error: z.ZodError) {
+  return reply.code(422).send({ error: 'validation_error', details: error.flatten() });
+}
+
+/** Escapa curingas do LIKE (% _ \) para que o texto do usuário seja literal. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+export async function episodeRoutes(app: FastifyInstance): Promise<void> {
+  const { db } = app;
+  const auth = { preHandler: app.requireAuth };
+
+  async function loadDto(id: string) {
+    const [r] = await db
+      .select({ episode: episodes, progress })
+      .from(episodes)
+      .leftJoin(progress, eq(progress.episodeId, episodes.id))
+      .where(eq(episodes.id, id));
+    return r ? toEpisodeDTO(r.episode, r.progress) : null;
+  }
+
+  app.get('/api/episodes', auth, async (req, reply) => {
+    const parsed = listQuerySchema.safeParse(req.query);
+    if (!parsed.success) return validationError(reply, parsed.error);
+    const { status, topicId, q, includeDrafts } = parsed.data;
+
+    const conds: SQL[] = [];
+    if (includeDrafts !== 'true') conds.push(eq(episodes.state, 'published'));
+    if (topicId === 'none') conds.push(sql`${episodes.topicId} is null`);
+    else if (topicId) conds.push(eq(episodes.topicId, topicId));
+    if (status === 'heard') conds.push(sql`${progress.completed} = true`);
+    else if (status === 'inprogress') {
+      conds.push(sql`(${progress.completed} = false and ${progress.positionSeconds} > 0)`);
+    } else if (status === 'unheard') {
+      conds.push(
+        sql`(${progress.episodeId} is null or (${progress.completed} = false and ${progress.positionSeconds} <= 0))`,
+      );
+    }
+    const term = q?.trim();
+    if (term) {
+      const pattern = `%${escapeLike(term)}%`;
+      conds.push(
+        or(
+          sql`unaccent(${episodes.title}) ilike unaccent(${pattern})`,
+          sql`unaccent(${episodes.description}) ilike unaccent(${pattern})`,
+        )!,
+      );
+    }
+
+    const byTopic = topicId !== undefined && topicId !== 'none';
+    const rows = await db
+      .select({ episode: episodes, progress })
+      .from(episodes)
+      .leftJoin(progress, eq(progress.episodeId, episodes.id))
+      .where(conds.length ? and(...conds) : undefined)
+      .orderBy(
+        ...(byTopic ? [asc(episodes.order), desc(episodes.createdAt)] : [desc(episodes.createdAt)]),
+      );
+    return { items: rows.map((r) => toEpisodeDTO(r.episode, r.progress)) };
+  });
+
+  app.get('/api/stats', auth, async () => {
+    const [row] = await db
+      .select({
+        n: sql<number>`count(*)::int`,
+        seconds: sql<number>`coalesce(sum(${episodes.durationSeconds}), 0)::float8`,
+        bytes: sql<number>`coalesce(sum(${episodes.sizeBytes}), 0)::float8`,
+        heard: sql<number>`(count(*) filter (where ${progress.completed} = true))::int`,
+      })
+      .from(episodes)
+      .leftJoin(progress, eq(progress.episodeId, episodes.id))
+      .where(eq(episodes.state, 'published'));
+    const n = row?.n ?? 0;
+    return {
+      episodes: n,
+      totalSeconds: row?.seconds ?? 0,
+      totalBytes: row?.bytes ?? 0,
+      heardPercent: n > 0 ? Math.round((100 * (row?.heard ?? 0)) / n) : 0,
+    };
+  });
+
+  app.get('/api/episodes/:id', auth, async (req, reply) => {
+    const id = idSchema.safeParse((req.params as { id: string }).id);
+    if (!id.success) return reply.code(404).send({ error: 'not_found' });
+    const dto = await loadDto(id.data);
+    if (!dto) return reply.code(404).send({ error: 'not_found' });
+    return dto;
+  });
+
+  app.patch('/api/episodes/:id', auth, async (req, reply) => {
+    const id = idSchema.safeParse((req.params as { id: string }).id);
+    if (!id.success) return reply.code(404).send({ error: 'not_found' });
+    const parsed = episodeUpdateSchema.safeParse(req.body);
+    if (!parsed.success) return validationError(reply, parsed.error);
+    const [existing] = await db.select().from(episodes).where(eq(episodes.id, id.data));
+    if (!existing) return reply.code(404).send({ error: 'not_found' });
+
+    const d = parsed.data;
+    if (d.state !== undefined && existing.state !== 'draft' && existing.state !== 'published') {
+      return reply.code(409).send({
+        error: 'invalid_state',
+        message: 'O episódio ainda não está pronto para ser publicado.',
+      });
+    }
+    const patch: Partial<typeof episodes.$inferInsert> = { updatedAt: new Date() };
+    if (d.title !== undefined) patch.title = d.title;
+    if (d.description !== undefined) patch.description = d.description;
+    if (d.notes !== undefined) patch.notes = d.notes;
+    if (d.state !== undefined) patch.state = d.state;
+    if (d.topicId !== undefined && d.topicId !== existing.topicId) {
+      if (d.topicId !== null) {
+        const [t] = await db.select({ id: topics.id }).from(topics).where(eq(topics.id, d.topicId));
+        if (!t) {
+          return reply.code(422).send({
+            error: 'validation_error',
+            details: { formErrors: [], fieldErrors: { topicId: ['Tema não encontrado'] } },
+          });
+        }
+        // vai para o fim da lista do novo tema
+        const [m] = await db
+          .select({ max: sql<number>`coalesce(max(${episodes.order}), -1)::int` })
+          .from(episodes)
+          .where(eq(episodes.topicId, d.topicId));
+        patch.order = (m?.max ?? -1) + 1;
+      } else {
+        patch.order = 0;
+      }
+      patch.topicId = d.topicId;
+    }
+    await db.update(episodes).set(patch).where(eq(episodes.id, id.data));
+    return await loadDto(id.data);
+  });
+
+  app.delete('/api/episodes/:id', auth, async (req, reply) => {
+    const id = idSchema.safeParse((req.params as { id: string }).id);
+    if (!id.success) return reply.code(404).send({ error: 'not_found' });
+    // progress e uploads caem em cascata
+    const [row] = await db.delete(episodes).where(eq(episodes.id, id.data)).returning();
+    if (!row) return reply.code(404).send({ error: 'not_found' });
+    const mediaDir = app.config.mediaDir;
+    if (row.audioPath) {
+      const root = resolve(mediaDir);
+      const file = resolve(root, row.audioPath);
+      const rel = relative(root, file);
+      // nunca apaga fora da pasta de mídia
+      if (rel && !rel.startsWith('..') && !isAbsolute(rel)) await rm(file, { force: true });
+    }
+    await deleteCovers(mediaDir, 'episode', row.id);
+    return reply.code(204).send();
+  });
+
+  app.put('/api/episodes/:id/cover', auth, async (req, reply) => {
+    const id = idSchema.safeParse((req.params as { id: string }).id);
+    if (!id.success) return reply.code(404).send({ error: 'not_found' });
+    const [existing] = await db
+      .select({ id: episodes.id })
+      .from(episodes)
+      .where(eq(episodes.id, id.data));
+    if (!existing) return reply.code(404).send({ error: 'not_found' });
+    if (!req.isMultipart()) {
+      return reply.code(422).send({ error: 'invalid_image', message: 'Envie a imagem como multipart/form-data.' });
+    }
+    const file = await req.file();
+    if (!file) {
+      return reply.code(422).send({ error: 'invalid_image', message: 'Nenhuma imagem foi enviada.' });
+    }
+    const buffer = await file.toBuffer();
+    try {
+      await saveCover(app.config.mediaDir, 'episode', id.data, buffer);
+    } catch (err) {
+      if (err instanceof InvalidImageError) {
+        return reply.code(422).send({ error: 'invalid_image', message: err.message });
+      }
+      throw err;
+    }
+    await db
+      .update(episodes)
+      .set({ coverPath: makeCoverPath('episode', id.data), updatedAt: new Date() })
+      .where(eq(episodes.id, id.data));
+    return await loadDto(id.data);
+  });
+
+  app.get('/api/episodes/:id/cover', auth, async (req, reply) => {
+    const id = idSchema.safeParse((req.params as { id: string }).id);
+    if (!id.success) return reply.code(404).send({ error: 'not_found' });
+    const q = queryCoverSchema.safeParse(req.query);
+    if (!q.success) return validationError(reply, q.error);
+    const [row] = await db.select().from(episodes).where(eq(episodes.id, id.data));
+    if (!row) return reply.code(404).send({ error: 'not_found' });
+
+    const candidates: string[] = [];
+    if (row.coverPath) candidates.push(coverFile(app.config.mediaDir, 'episode', row.id, q.data.size));
+    if (row.topicId) {
+      const [t] = await db.select().from(topics).where(eq(topics.id, row.topicId));
+      if (t?.coverPath) candidates.push(coverFile(app.config.mediaDir, 'topic', t.id, q.data.size));
+    }
+    for (const path of candidates) {
+      try {
+        await access(path);
+      } catch {
+        continue;
+      }
+      return reply
+        .header('Content-Type', 'image/webp')
+        .header('Cache-Control', 'private, max-age=86400')
+        .send(createReadStream(path));
+    }
+    return reply.code(404).send({ error: 'not_found' });
+  });
+
+  app.post('/api/topics/:id/reorder', auth, async (req, reply) => {
+    const id = idSchema.safeParse((req.params as { id: string }).id);
+    if (!id.success) return reply.code(404).send({ error: 'not_found' });
+    const parsed = reorderSchema.safeParse(req.body);
+    if (!parsed.success) return validationError(reply, parsed.error);
+    const ids = parsed.data.episodeIds;
+    const [topic] = await db.select({ id: topics.id }).from(topics).where(eq(topics.id, id.data));
+    if (!topic) return reply.code(404).send({ error: 'not_found' });
+    const invalid = (message: string) => reply.code(422).send({ error: 'validation_error', message });
+    if (new Set(ids).size !== ids.length) return invalid('IDs de episódio repetidos.');
+    if (ids.length > 0) {
+      const found = await db
+        .select({ id: episodes.id })
+        .from(episodes)
+        .where(and(eq(episodes.topicId, id.data), inArray(episodes.id, ids)));
+      if (found.length !== ids.length) return invalid('Há episódios que não pertencem a este tema.');
+    }
+    await db.transaction(async (tx) => {
+      for (const [i, epId] of ids.entries()) {
+        await tx.update(episodes).set({ order: i }).where(eq(episodes.id, epId));
+      }
+    });
+    return { ok: true };
+  });
+}
