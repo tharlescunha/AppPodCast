@@ -180,6 +180,45 @@ describe('episódios', () => {
     expect(missing.statusCode).toBe(404);
   });
 
+  it('reordenar com lista parcial mantém order único e sem lacunas', async () => {
+    const topic = await mkTopic();
+    const a = await ep({ title: 'A', topicId: topic.id, order: 0 });
+    const b = await ep({ title: 'B', topicId: topic.id, order: 1 });
+    const c = await ep({ title: 'C', topicId: topic.id, order: 2 });
+    const reorder = (episodeIds: string[]) =>
+      t.app.inject({
+        method: 'POST',
+        url: `/api/topics/${topic.id}/reorder`,
+        headers: { cookie },
+        payload: { episodeIds },
+      });
+    const state = async () =>
+      (await db().select().from(episodes).where(eq(episodes.topicId, topic.id)))
+        .sort((x, y) => x.order - y.order)
+        .map((e) => `${e.title}:${e.order}`);
+    expect((await reorder([c.id])).statusCode).toBe(200);
+    expect(await state()).toEqual(['C:0', 'A:1', 'B:2']);
+    expect((await reorder([b.id, a.id, c.id])).statusCode).toBe(200);
+    expect(await state()).toEqual(['B:0', 'A:1', 'C:2']);
+    // id de outro tema → 422 e nada muda
+    const other = await mkTopic('Outro');
+    const x = await ep({ title: 'X', topicId: other.id, order: 7 });
+    expect((await reorder([a.id, x.id])).statusCode).toBe(422);
+    expect(await state()).toEqual(['B:0', 'A:1', 'C:2']);
+    expect((await db().select().from(episodes).where(eq(episodes.id, x.id)))[0]!.order).toBe(7);
+  });
+
+  it('NUL no título → 422 e linha inalterada', async () => {
+    const e = await ep({ title: 'Original' });
+    for (const field of ['title', 'description', 'notes']) {
+      const res = await patch(e.id, { [field]: 'a b' });
+      expect(res.statusCode).toBe(422);
+      expect(res.json().error).toBe('validation_error');
+    }
+    const [row] = await db().select().from(episodes).where(eq(episodes.id, e.id));
+    expect(row!.title).toBe('Original');
+  });
+
   it('topicId=none lista episódios sem tema', async () => {
     const topic = await mkTopic();
     await ep({ title: 'Com tema', topicId: topic.id });

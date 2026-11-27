@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { access, rm } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { episodeUpdateSchema } from '@appodcast/shared';
-import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, or, sql, type SQL } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
@@ -249,22 +249,38 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
     const parsed = reorderSchema.safeParse(req.body);
     if (!parsed.success) return validationError(reply, parsed.error);
     const ids = parsed.data.episodeIds;
-    const [topic] = await db.select({ id: topics.id }).from(topics).where(eq(topics.id, id.data));
+    const topicId = id.data;
+    const [topic] = await db.select({ id: topics.id }).from(topics).where(eq(topics.id, topicId));
     if (!topic) return reply.code(404).send({ error: 'not_found' });
-    const invalid = (message: string) => reply.code(422).send({ error: 'validation_error', message });
-    if (new Set(ids).size !== ids.length) return invalid('IDs de episódio repetidos.');
-    if (ids.length > 0) {
-      const found = await db
+    if (new Set(ids).size !== ids.length) {
+      return reply.code(422).send({ error: 'validation_error', message: 'IDs de episódio repetidos.' });
+    }
+    // verificação e renumeração na mesma transação; a linha do tema fica travada para
+    // serializar reordenações concorrentes
+    const ok = await db.transaction(async (tx) => {
+      await tx.execute(sql`select 1 from ${topics} where ${topics.id} = ${topicId} for update`);
+      const current = await tx
         .select({ id: episodes.id })
         .from(episodes)
-        .where(and(eq(episodes.topicId, id.data), inArray(episodes.id, ids)));
-      if (found.length !== ids.length) return invalid('Há episódios que não pertencem a este tema.');
-    }
-    await db.transaction(async (tx) => {
-      for (const [i, epId] of ids.entries()) {
-        await tx.update(episodes).set({ order: i }).where(eq(episodes.id, epId));
+        .where(eq(episodes.topicId, topicId))
+        .orderBy(asc(episodes.order), desc(episodes.createdAt), asc(episodes.id));
+      const members = new Set(current.map((c) => c.id));
+      if (!ids.every((x) => members.has(x))) return false;
+      const listed = new Set(ids);
+      const finalOrder = [...ids, ...current.map((c) => c.id).filter((x) => !listed.has(x))];
+      for (const [i, epId] of finalOrder.entries()) {
+        await tx
+          .update(episodes)
+          .set({ order: i })
+          .where(and(eq(episodes.id, epId), eq(episodes.topicId, topicId)));
       }
+      return true;
     });
+    if (!ok) {
+      return reply
+        .code(422)
+        .send({ error: 'validation_error', message: 'Há episódios que não pertencem a este tema.' });
+    }
     return { ok: true };
   });
 }
