@@ -1,3 +1,4 @@
+import { PART_SIZE } from '@appodcast/shared';
 import { z } from 'zod';
 
 const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
@@ -11,6 +12,7 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   FFMPEG_PATH: z.string().min(1).default('ffmpeg'),
   FFPROBE_PATH: z.string().min(1).default('ffprobe'),
+  UPLOAD_PART_SIZE: z.coerce.number().int().min(1).default(PART_SIZE),
   LOG_LEVEL: z.enum(logLevels).default('info'),
   // 'true' | 'false' | número de saltos. O gateway (nginx) DEVE sobrescrever X-Forwarded-For
   // com o IP real do cliente; só então 'true' é seguro (senão o cliente forja o IP).
@@ -38,6 +40,8 @@ export interface Config {
   port: number;
   ffmpegPath: string;
   ffprobePath: string;
+  /** Tamanho das partes do upload (padrão PART_SIZE; testes usam valores pequenos). */
+  uploadPartSize?: number;
   logLevel: (typeof logLevels)[number];
   /** Repassado ao Fastify (req.ip via X-Forwarded-For). Ver comentário em TRUST_PROXY. */
   trustProxy: boolean | number;
@@ -64,6 +68,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     port: e.PORT,
     ffmpegPath: e.FFMPEG_PATH,
     ffprobePath: e.FFPROBE_PATH,
+    uploadPartSize: e.UPLOAD_PART_SIZE,
     logLevel: e.LOG_LEVEL,
     trustProxy: e.TRUST_PROXY,
     loginRateLimitMax: e.LOGIN_RATE_LIMIT_MAX,

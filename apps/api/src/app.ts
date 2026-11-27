@@ -6,6 +6,7 @@ import { authRoutes } from './auth/routes.js';
 import { MAX_COVER_BYTES } from './covers/images.js';
 import { episodeRoutes } from './episodes/routes.js';
 import { topicRoutes } from './topics/routes.js';
+import { uploadRoutes } from './uploads/routes.js';
 import { createDb, type Db } from './db/client.js';
 
 declare module 'fastify' {
@@ -35,6 +36,7 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   await app.register(multipart, { limits: { fileSize: MAX_COVER_BYTES, files: 1 } });
   await topicRoutes(app);
   await episodeRoutes(app);
+  await uploadRoutes(app);
 
   app.get('/api/health', async (_req, reply) => {
     try {

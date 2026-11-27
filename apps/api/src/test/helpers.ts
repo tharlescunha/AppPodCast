@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
 import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
@@ -10,6 +11,11 @@ import { seedAdmin } from '../auth/seed.js';
 import { runMigrations } from '../db/migrate.js';
 import type { Db } from '../db/client.js';
 import { episodes } from '../db/schema.js';
+
+// binários estáticos só para dev/testes (produção usa o ffmpeg do sistema via config)
+const require = createRequire(import.meta.url);
+export const FFMPEG_BIN = require('ffmpeg-static') as string;
+export const FFPROBE_BIN = (require('@ffprobe-installer/ffprobe') as { path: string }).path;
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://podcast:podcast@127.0.0.1:55433/podcast_test';
 
@@ -28,8 +34,8 @@ export async function createTestApp(overrides: Partial<Config> = {}): Promise<{
     adminUsername: 'admin',
     adminPassword: 'senha-de-teste',
     port: 0,
-    ffmpegPath: process.env.FFMPEG_PATH ?? 'ffmpeg',
-    ffprobePath: process.env.FFPROBE_PATH ?? 'ffprobe',
+    ffmpegPath: FFMPEG_BIN,
+    ffprobePath: FFPROBE_BIN,
     logLevel: 'silent',
     trustProxy: false,
     loginRateLimitMax: 5,
