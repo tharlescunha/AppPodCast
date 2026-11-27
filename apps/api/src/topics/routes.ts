@@ -14,6 +14,7 @@ import {
   saveCover,
   type CoverSize,
 } from '../covers/images.js';
+import type { Db } from '../db/client.js';
 import { episodes, topics } from '../db/schema.js';
 
 const idSchema = z.string().uuid();
@@ -33,6 +34,26 @@ function toDto(row: typeof topics.$inferSelect, episodeCount: number): TopicDTO 
     episodeCount,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+/** Temas com contagem de episódios (só publicados, salvo includeDrafts). */
+export async function listTopicDtos(db: Db, includeDrafts: boolean): Promise<TopicDTO[]> {
+  const rows = await db.select().from(topics).orderBy(asc(topics.order), asc(topics.createdAt));
+  const counts = new Map<string, number>();
+  if (rows.length > 0) {
+    const ids = rows.map((r) => r.id);
+    const grouped = await db
+      .select({ topicId: episodes.topicId, n: count() })
+      .from(episodes)
+      .where(
+        includeDrafts
+          ? inArray(episodes.topicId, ids)
+          : and(inArray(episodes.topicId, ids), eq(episodes.state, 'published')),
+      )
+      .groupBy(episodes.topicId);
+    for (const g of grouped) if (g.topicId) counts.set(g.topicId, g.n);
+  }
+  return rows.map((r) => toDto(r, counts.get(r.id) ?? 0));
 }
 
 function validationError(reply: FastifyReply, error: z.ZodError) {
@@ -57,30 +78,7 @@ export async function topicRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/topics', auth, async (req) => {
     const includeDrafts = (req.query as { includeDrafts?: string }).includeDrafts === 'true';
-    const rows = await db.select().from(topics).orderBy(asc(topics.order), asc(topics.createdAt));
-    const counts = new Map<string, number>();
-    if (rows.length > 0) {
-      const grouped = await db
-        .select({ topicId: episodes.topicId, n: count() })
-        .from(episodes)
-        .where(
-          includeDrafts
-            ? inArray(
-                episodes.topicId,
-                rows.map((r) => r.id),
-              )
-            : and(
-                inArray(
-                  episodes.topicId,
-                  rows.map((r) => r.id),
-                ),
-                eq(episodes.state, 'published'),
-              ),
-        )
-        .groupBy(episodes.topicId);
-      for (const g of grouped) if (g.topicId) counts.set(g.topicId, g.n);
-    }
-    return rows.map((r) => toDto(r, counts.get(r.id) ?? 0));
+    return listTopicDtos(db, includeDrafts);
   });
 
   app.post('/api/topics', auth, async (req, reply) => {

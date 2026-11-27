@@ -5,6 +5,8 @@ import multipart from '@fastify/multipart';
 import { authRoutes } from './auth/routes.js';
 import { MAX_COVER_BYTES } from './covers/images.js';
 import { episodeRoutes } from './episodes/routes.js';
+import { homeRoutes } from './home/routes.js';
+import { progressRoutes } from './progress/routes.js';
 import { topicRoutes } from './topics/routes.js';
 import { audioRoutes } from './media/audio-route.js';
 import { uploadRoutes } from './uploads/routes.js';
@@ -39,6 +41,8 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   await episodeRoutes(app);
   await uploadRoutes(app);
   await audioRoutes(app);
+  await progressRoutes(app);
+  await homeRoutes(app);
 
   app.get('/api/health', async (_req, reply) => {
     try {

@@ -16,6 +16,7 @@ import {
 } from '../covers/images.js';
 import { episodes, progress, topics } from '../db/schema.js';
 import { toEpisodeDTO } from './dto.js';
+import { statusCondition } from './queries.js';
 
 const idSchema = z.string().uuid();
 const queryCoverSchema = z.object({
@@ -63,14 +64,7 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
     if (includeDrafts !== 'true') conds.push(eq(episodes.state, 'published'));
     if (topicId === 'none') conds.push(sql`${episodes.topicId} is null`);
     else if (topicId) conds.push(eq(episodes.topicId, topicId));
-    if (status === 'heard') conds.push(sql`${progress.completed} = true`);
-    else if (status === 'inprogress') {
-      conds.push(sql`(${progress.completed} = false and ${progress.positionSeconds} > 0)`);
-    } else if (status === 'unheard') {
-      conds.push(
-        sql`(${progress.episodeId} is null or (${progress.completed} = false and ${progress.positionSeconds} <= 0))`,
-      );
-    }
+    if (status) conds.push(statusCondition(status));
     const term = q?.trim();
     if (term) {
       const pattern = `%${escapeLike(term)}%`;
