@@ -55,3 +55,25 @@ describe('test helpers', () => {
     }
   });
 });
+
+describe('índices', () => {
+  it('cria os índices de episodes e sessions', async () => {
+    const t = await createTestApp();
+    try {
+      const { sql } = await import('drizzle-orm');
+      const r = (await t.app.db.execute(
+        sql`select indexname from pg_indexes where schemaname = 'public'`,
+      )) as unknown as Array<{ indexname: string }>;
+      const names = r.map((x) => x.indexname);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          'episodes_topic_order_idx',
+          'episodes_created_at_idx',
+          'sessions_expires_at_idx',
+        ]),
+      );
+    } finally {
+      await t.app.close();
+    }
+  });
+});

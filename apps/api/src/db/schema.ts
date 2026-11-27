@@ -31,7 +31,10 @@ export const sessions = pgTable(
     createdAt: createdAt(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   },
-  (t) => [index('sessions_user_id_idx').on(t.userId)],
+  (t) => [
+    index('sessions_user_id_idx').on(t.userId),
+    index('sessions_expires_at_idx').on(t.expiresAt),
+  ],
 );
 
 export const topics = pgTable('topics', {
@@ -63,7 +66,12 @@ export const episodes = pgTable(
     createdAt: createdAt(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('episodes_topic_id_idx').on(t.topicId), index('episodes_state_idx').on(t.state)],
+  (t) => [
+    index('episodes_topic_id_idx').on(t.topicId),
+    index('episodes_state_idx').on(t.state),
+    index('episodes_topic_order_idx').on(t.topicId, t.order),
+    index('episodes_created_at_idx').on(t.createdAt),
+  ],
 );
 
 export const uploads = pgTable('uploads', {
