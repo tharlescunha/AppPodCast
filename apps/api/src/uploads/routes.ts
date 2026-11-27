@@ -1,10 +1,7 @@
-import { createWriteStream } from 'node:fs';
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
-import { once } from 'node:events';
 import { Readable } from 'node:stream';
-import { finished } from 'node:stream/promises';
 import { PART_SIZE, uploadInitSchema } from '@appodcast/shared';
 import { eq, lt } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -15,6 +12,7 @@ import { ProbeError, probeAudio } from './probe.js';
 import {
   assemble,
   ensureUploadDir,
+  guardedWriter,
   listParts,
   partPath,
   partSize as statPartSize,
@@ -190,23 +188,29 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
       reply.code(422).send({ error: 'invalid_part_size', expected, message: 'Tamanho da parte incorreto.' });
     // Grava em streaming. Em excesso, continua drenando sem gravar (destruir o stream da
     // requisição derrubaria o socket antes da resposta), até um teto de segurança.
-    const out = createWriteStream(tmp);
+    const out = guardedWriter(tmp);
     try {
-      for await (const chunk of source as AsyncIterable<Buffer>) {
+      // destroyOnReturn:false: sair do laço não pode destruir o stream da requisição
+      for await (const chunk of source.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
         received += chunk.length;
         if (received > expected) {
           if (received > PART_BODY_LIMIT) break;
           continue;
         }
-        if (!out.write(chunk)) await once(out, 'drain');
+        await out.write(chunk);
       }
-      out.end();
-      await finished(out);
+      await out.end();
     } catch (err) {
       out.destroy();
       await rm(tmp, { force: true });
+      source.resume();
+      // pasta do upload removida durante o envio (DELETE/limpeza): o upload não existe mais
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        return reply.code(410).send({ error: 'upload_gone', message: 'O upload não existe mais.' });
+      }
       throw err;
     }
+    if (received > PART_BODY_LIMIT) source.resume();
     if (received !== expected) {
       await rm(tmp, { force: true });
       return wrongSize();
@@ -278,25 +282,35 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
       finalPath = join(mediaDir, audioPath);
       await mkdir(join(mediaDir, 'audio'), { recursive: true });
       await rename(assembled, finalPath);
-      const [row] = await db
-        .insert(episodes)
-        .values({
-          id: episodeId,
-          title: body.data.title?.trim() || defaultTitle(upload.filename),
-          state: NEEDS_PROCESSING.has(ext) ? 'processing' : 'draft',
-          audioPath,
-          mime: probe.mime,
-          sizeBytes: size,
-          durationSeconds: probe.durationSeconds,
-          audioVersion: sha1.slice(0, 12),
-          topicId: null,
-          order: 0,
-        })
-        .returning();
+      // episódio e remoção da linha do upload na mesma transação: um retry de complete
+      // (após falha na limpeza ou queda) encontra 404 em vez de criar um segundo episódio
+      const row = await db.transaction(async (tx) => {
+        const [created] = await tx
+          .insert(episodes)
+          .values({
+            id: episodeId,
+            title: body.data.title?.trim() || defaultTitle(upload.filename),
+            state: NEEDS_PROCESSING.has(ext) ? 'processing' : 'draft',
+            audioPath,
+            mime: probe.mime,
+            sizeBytes: size,
+            durationSeconds: probe.durationSeconds,
+            audioVersion: sha1.slice(0, 12),
+            topicId: null,
+            order: 0,
+          })
+          .returning();
+        await tx.delete(uploads).where(eq(uploads.uploadId, upload.uploadId));
+        return created!;
+      });
       finalPath = null; // gravado: não remover no finally
-      await removeUploadDir(mediaDir, upload.uploadId);
-      await db.delete(uploads).where(eq(uploads.uploadId, upload.uploadId));
-      return toEpisodeDTO(row!, null);
+      try {
+        await removeUploadDir(mediaDir, upload.uploadId);
+      } catch (err) {
+        // best-effort: sobras são varridas pela limpeza de órfãos
+        app.log.error({ err, uploadId: upload.uploadId }, 'uploads: falha ao remover partes temporárias');
+      }
+      return toEpisodeDTO(row, null);
     } finally {
       if (finalPath) await rm(finalPath, { force: true });
       await rm(assembled, { force: true });

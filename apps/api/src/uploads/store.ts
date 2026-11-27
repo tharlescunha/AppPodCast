@@ -48,6 +48,44 @@ export async function partSize(mediaDir: string, uploadId: string, n: number): P
   }
 }
 
+export interface GuardedWriter {
+  write(chunk: Buffer): Promise<void>;
+  end(): Promise<void>;
+  destroy(): void;
+}
+
+/**
+ * Writable de arquivo com listener de 'error' permanente: um erro assíncrono (ENOSPC,
+ * ENOENT na abertura, etc.) nunca vira exceção não tratada; ele é propagado no próximo
+ * write()/end().
+ */
+export function guardedWriter(path: string): GuardedWriter {
+  const out = createWriteStream(path);
+  let error: Error | null = null;
+  const errored = new Promise<never>((_, reject) => {
+    out.on('error', (e) => {
+      error = e;
+      reject(e);
+    });
+  });
+  errored.catch(() => {});
+  return {
+    async write(chunk) {
+      if (error) throw error;
+      if (!out.write(chunk)) await Promise.race([once(out, 'drain'), errored]);
+      if (error) throw error;
+    },
+    async end() {
+      if (error) throw error;
+      out.end();
+      await Promise.race([finished(out), errored]);
+    },
+    destroy() {
+      out.destroy();
+    },
+  };
+}
+
 export interface AssembleResult {
   sha1: string;
   size: number;
@@ -63,7 +101,7 @@ export async function assemble(
   destPath: string,
   partCount: number,
 ): Promise<AssembleResult> {
-  const out = createWriteStream(destPath);
+  const out = guardedWriter(destPath);
   const hash = createHash('sha1');
   let size = 0;
   try {
@@ -71,11 +109,10 @@ export async function assemble(
       for await (const chunk of createReadStream(partPath(mediaDir, uploadId, n))) {
         hash.update(chunk as Buffer);
         size += (chunk as Buffer).length;
-        if (!out.write(chunk)) await once(out, 'drain');
+        await out.write(chunk as Buffer);
       }
     }
-    out.end();
-    await finished(out);
+    await out.end();
   } catch (err) {
     out.destroy();
     await rm(destPath, { force: true });

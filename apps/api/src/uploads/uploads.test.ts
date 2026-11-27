@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Readable } from 'node:stream';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
@@ -10,6 +11,34 @@ import { FFMPEG_BIN, createTestApp } from '../test/helpers.js';
 import { episodes, uploads } from '../db/schema.js';
 import { cleanupAbandonedUploads } from './routes.js';
 import { assemble, partPath } from './store.js';
+
+// pontos de falha injetáveis (desligados por padrão)
+const fault = vi.hoisted(() => ({ writeError: null as string | null, removeDirFails: false }));
+vi.mock('node:fs', async (importOriginal) => {
+  const m = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...m,
+    createWriteStream: (...args: Parameters<typeof m.createWriteStream>) => {
+      const stream = m.createWriteStream(...args);
+      if (fault.writeError) {
+        const code = fault.writeError;
+        // erro assíncrono enquanto o código aguarda o próximo chunk
+        setImmediate(() => stream.destroy(Object.assign(new Error(code), { code })));
+      }
+      return stream;
+    },
+  };
+});
+vi.mock('./store.js', async (importOriginal) => {
+  const m = await importOriginal<typeof import('./store.js')>();
+  return {
+    ...m,
+    removeUploadDir: async (...args: Parameters<typeof m.removeUploadDir>) => {
+      if (fault.removeDirFails) throw new Error('falha injetada');
+      return m.removeUploadDir(...args);
+    },
+  };
+});
 
 type T = Awaited<ReturnType<typeof createTestApp>>;
 
@@ -346,5 +375,108 @@ describe('store.assemble', () => {
     const dest = join(mediaDir(), 'parcial.bin');
     await expect(assemble(mediaDir(), id, dest, 2)).rejects.toThrow();
     expect(await exists(dest)).toBe(false);
+  });
+});
+
+describe('falhas de I/O não derrubam o processo', () => {
+  const crashes: unknown[] = [];
+  const onCrash = (e: unknown) => crashes.push(e);
+  beforeEach(() => {
+    crashes.length = 0;
+    fault.writeError = null;
+    fault.removeDirFails = false;
+    process.on('uncaughtException', onCrash);
+    process.on('unhandledRejection', onCrash);
+  });
+  afterEach(() => {
+    fault.writeError = null;
+    fault.removeDirFails = false;
+    process.off('uncaughtException', onCrash);
+    process.off('unhandledRejection', onCrash);
+  });
+
+  function slowBody(total: number) {
+    const body = new Readable({ read() {} });
+    body.push(Buffer.alloc(100));
+    setTimeout(() => {
+      body.push(Buffer.alloc(total - 100));
+      body.push(null);
+    }, 100);
+    return body;
+  }
+  const putStream = (uploadId: string, payload: Readable) =>
+    t.app.inject({
+      method: 'PUT',
+      url: `/api/uploads/${uploadId}/parts/0`,
+      headers: { ...headers(), 'content-type': 'application/octet-stream' },
+      payload,
+    });
+
+  it('ENOSPC durante a gravação da parte: responde 500, sem .tmp e sem crash', async () => {
+    const { uploadId } = (await init('a.mp3', PART)).json();
+    fault.writeError = 'ENOSPC';
+    const res = await putStream(uploadId, slowBody(PART));
+    expect(res.statusCode).toBe(500);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(crashes).toEqual([]);
+    expect(await lsOrEmpty(join(mediaDir(), 'tmp', 'uploads', uploadId))).toEqual([]);
+    // depois da falha o upload segue utilizável
+    fault.writeError = null;
+    expect((await sendPart(uploadId, 0, Buffer.alloc(PART))).statusCode).toBe(200);
+  });
+
+  it('ENOENT (pasta do upload removida): responde 410, sem .tmp e sem crash', async () => {
+    const { uploadId } = (await init('a.mp3', PART)).json();
+    fault.writeError = 'ENOENT';
+    const res = await putStream(uploadId, slowBody(PART));
+    expect(res.statusCode).toBe(410);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(crashes).toEqual([]);
+    expect((await lsOrEmpty(join(mediaDir(), 'tmp', 'uploads', uploadId))).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('assemble com erro de escrita rejeita, remove o destino e não derruba o processo', async () => {
+    const id = randomUUID();
+    await mkdir(join(mediaDir(), 'tmp', 'uploads', id), { recursive: true });
+    for (let n = 0; n < 3; n++) await writeFile(partPath(mediaDir(), id, n), Buffer.alloc(200_000, n));
+    const dest = join(mediaDir(), 'tmp', 'uploads', id, 'assembled.tmp');
+    fault.writeError = 'ENOSPC';
+    await expect(assemble(mediaDir(), id, dest, 3)).rejects.toMatchObject({ code: 'ENOSPC' });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(crashes).toEqual([]);
+    expect(await exists(dest)).toBe(false);
+  });
+
+  it('complete com falha de escrita: 500, sem episódio e sem assembled.tmp', async () => {
+    const { uploadId } = await startAndSend('a.mp3', mp3);
+    fault.writeError = 'ENOSPC';
+    const res = await complete(uploadId);
+    expect(res.statusCode).toBe(500);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(crashes).toEqual([]);
+    expect(await t.app.db.select().from(episodes)).toHaveLength(0);
+    expect(await lsOrEmpty(join(mediaDir(), 'tmp', 'uploads', uploadId))).not.toContain('assembled.tmp');
+    fault.writeError = null;
+    expect((await complete(uploadId)).statusCode).toBe(200);
+  });
+});
+
+describe('complete idempotente', () => {
+  afterEach(() => {
+    fault.removeDirFails = false;
+  });
+
+  it('falha na limpeza pós-insert: 200 com o DTO e o retry não duplica o episódio', async () => {
+    const { uploadId } = await startAndSend('a.mp3', mp3);
+    fault.removeDirFails = true;
+    const first = await complete(uploadId);
+    expect(first.statusCode).toBe(200);
+    expect(first.json().title).toBe('a');
+    const second = await complete(uploadId);
+    expect([404, 409]).toContain(second.statusCode);
+    fault.removeDirFails = false;
+    expect(await t.app.db.select().from(episodes)).toHaveLength(1);
+    expect(await lsOrEmpty(join(mediaDir(), 'audio'))).toEqual([`${first.json().id}.mp3`]);
+    expect(await t.app.db.select().from(uploads)).toHaveLength(0);
   });
 });
