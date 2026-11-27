@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { eq } from 'drizzle-orm';
 import { createTestApp } from '../test/helpers.js';
-import { episodes } from '../db/schema.js';
+import { episodes, topics } from '../db/schema.js';
 
 type T = Awaited<ReturnType<typeof createTestApp>>;
 
@@ -77,6 +77,24 @@ describe('temas e capas', () => {
     });
     expect(typeof dto.id).toBe('string');
     expect(typeof dto.createdAt).toBe('string');
+  });
+
+  it('NUL em name/description -> 422 validation_error e linha inalterada', async () => {
+    const bad = 'a\u0000b';
+    for (const payload of [{ name: bad }, { name: 'ok', description: bad }]) {
+      const res = await t.app.inject({ method: 'POST', url: '/api/topics', headers: { cookie }, payload });
+      expect(res.statusCode).toBe(422);
+      expect(res.json().error).toBe('validation_error');
+    }
+    expect(await t.app.db.select().from(topics)).toHaveLength(0);
+    const id = (await create('Original', 'Desc')).json().id as string;
+    for (const payload of [{ name: bad }, { description: bad }]) {
+      const res = await t.app.inject({ method: 'PATCH', url: `/api/topics/${id}`, headers: { cookie }, payload });
+      expect(res.statusCode).toBe(422);
+      expect(res.json().error).toBe('validation_error');
+    }
+    const [row] = await t.app.db.select().from(topics).where(eq(topics.id, id));
+    expect(row).toMatchObject({ name: 'Original', description: 'Desc' });
   });
 
   it('nome vazio -> 422 validation_error', async () => {

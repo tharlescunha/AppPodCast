@@ -258,7 +258,7 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
     // verificação e renumeração na mesma transação; a linha do tema fica travada para
     // serializar reordenações concorrentes
     const ok = await db.transaction(async (tx) => {
-      await tx.execute(sql`select 1 from ${topics} where ${topics.id} = ${topicId} for update`);
+      await tx.execute(sql`select 1 from ${topics} where ${topics.id} = ${topicId} for no key update`);
       const current = await tx
         .select({ id: episodes.id })
         .from(episodes)

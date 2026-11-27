@@ -211,7 +211,7 @@ describe('episódios', () => {
   it('NUL no título → 422 e linha inalterada', async () => {
     const e = await ep({ title: 'Original' });
     for (const field of ['title', 'description', 'notes']) {
-      const res = await patch(e.id, { [field]: 'a b' });
+      const res = await patch(e.id, { [field]: 'a\u0000b' });
       expect(res.statusCode).toBe(422);
       expect(res.json().error).toBe('validation_error');
     }
