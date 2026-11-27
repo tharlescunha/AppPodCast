@@ -6,6 +6,7 @@ import { authRoutes } from './auth/routes.js';
 import { MAX_COVER_BYTES } from './covers/images.js';
 import { episodeRoutes } from './episodes/routes.js';
 import { topicRoutes } from './topics/routes.js';
+import { audioRoutes } from './media/audio-route.js';
 import { uploadRoutes } from './uploads/routes.js';
 import { createDb, type Db } from './db/client.js';
 
@@ -37,6 +38,7 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   await topicRoutes(app);
   await episodeRoutes(app);
   await uploadRoutes(app);
+  await audioRoutes(app);
 
   app.get('/api/health', async (_req, reply) => {
     try {
