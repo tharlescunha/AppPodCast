@@ -3,6 +3,9 @@ import { z } from 'zod';
 
 const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
+/** Prefixo dos valores de exemplo do .env.example (ex.: troque-esta-senha); recusados em produção. */
+export const PLACEHOLDER_PREFIX = 'troque';
+
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
   SESSION_SECRET: z.string().min(16, 'deve ter ao menos 16 caracteres'),
@@ -59,6 +62,25 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     throw new Error(`Configuração inválida (variáveis de ambiente): ${detalhes}`);
   }
   const e = parsed.data;
+  if (env.NODE_ENV === 'production') {
+    const problemas: string[] = [];
+    const isPlaceholder = (v: string) => v.trim().toLowerCase().startsWith(PLACEHOLDER_PREFIX);
+    if (e.SESSION_SECRET.length < 32) {
+      problemas.push('SESSION_SECRET: em produção deve ter ao menos 32 caracteres (ex.: openssl rand -base64 48)');
+    }
+    if (isPlaceholder(e.SESSION_SECRET)) {
+      problemas.push('SESSION_SECRET: valor de exemplo do .env.example; gere um segredo aleatório');
+    }
+    if (e.ADMIN_PASSWORD.length < 12) {
+      problemas.push('ADMIN_PASSWORD: em produção deve ter ao menos 12 caracteres');
+    }
+    if (isPlaceholder(e.ADMIN_PASSWORD)) {
+      problemas.push('ADMIN_PASSWORD: valor de exemplo do .env.example; defina uma senha própria');
+    }
+    if (problemas.length) {
+      throw new Error(`Configuração insegura para produção: ${problemas.join('; ')}`);
+    }
+  }
   return {
     databaseUrl: e.DATABASE_URL,
     mediaDir: e.MEDIA_DIR,

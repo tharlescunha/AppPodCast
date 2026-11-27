@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { loadConfig } from './config.js';
+import { loadConfig, PLACEHOLDER_PREFIX } from './config.js';
 import { createTestApp } from './test/helpers.js';
 
 describe('loadConfig', () => {
@@ -19,6 +20,50 @@ describe('loadConfig', () => {
     expect(cfg.mediaDir).toBe('./media');
     expect(cfg.ffmpegPath).toBe('ffmpeg');
     expect(cfg.ffprobePath).toBe('ffprobe');
+  });
+});
+
+describe('loadConfig em produção', () => {
+  const forte = {
+    DATABASE_URL: 'postgres://x',
+    NODE_ENV: 'production',
+    SESSION_SECRET: 'a'.repeat(32),
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'senha-bem-forte-123',
+  };
+
+  it('aceita valores fortes', () => {
+    expect(loadConfig(forte).sessionSecret).toHaveLength(32);
+  });
+  it('recusa SESSION_SECRET de exemplo', () => {
+    expect(() => loadConfig({ ...forte, SESSION_SECRET: 'Troque-por-um-segredo-longo-e-aleatorio-0123456789' })).toThrow(
+      /SESSION_SECRET/,
+    );
+  });
+  it('recusa SESSION_SECRET com 31 caracteres', () => {
+    expect(() => loadConfig({ ...forte, SESSION_SECRET: 'a'.repeat(31) })).toThrow(/SESSION_SECRET/);
+  });
+  it('recusa ADMIN_PASSWORD de exemplo', () => {
+    expect(() => loadConfig({ ...forte, ADMIN_PASSWORD: 'troque-esta-senha-longa' })).toThrow(/ADMIN_PASSWORD/);
+  });
+  it('recusa ADMIN_PASSWORD curta', () => {
+    expect(() => loadConfig({ ...forte, ADMIN_PASSWORD: 'curta123' })).toThrow(/ADMIN_PASSWORD/);
+  });
+  it('fora de produção aceita valores de exemplo', () => {
+    const cfg = loadConfig({
+      ...forte,
+      NODE_ENV: 'development',
+      SESSION_SECRET: 'troque-por-um-segredo',
+      ADMIN_PASSWORD: 'troque',
+    });
+    expect(cfg.adminPassword).toBe('troque');
+  });
+  it('os valores do .env.example usam o prefixo recusado', () => {
+    const txt = readFileSync(new URL('../../../.env.example', import.meta.url), 'utf8');
+    for (const k of ['SESSION_SECRET', 'ADMIN_PASSWORD']) {
+      const v = new RegExp('^' + k + '=(.*)$', 'm').exec(txt)?.[1]?.trim() ?? '';
+      expect(v.toLowerCase().startsWith(PLACEHOLDER_PREFIX)).toBe(true);
+    }
   });
 });
 

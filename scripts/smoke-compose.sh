@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 PROJECT=appodcast-smoke
 PORT=18080
 BASE="http://127.0.0.1:$PORT"
-PASS='senha-smoke-123'
+PASS='senha-smoke-forte-123456'
 TMPD=$(mktemp -d)
 ENVF="$TMPD/smoke.env"
 COOKIE=''
@@ -17,7 +17,7 @@ GATEWAY_PORT=$PORT
 POSTGRES_PASSWORD=smoke-db-pass
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=$PASS
-SESSION_SECRET=smoke-secret-smoke-secret-smoke-secret
+SESSION_SECRET=smoke-secret-smoke-secret-smoke-secret-0123456789
 EOF
 ENVF_ARG="$ENVF"
 if command -v cygpath >/dev/null 2>&1; then ENVF_ARG=$(cygpath -m "$ENVF"); fi
@@ -57,9 +57,24 @@ for path in / /admin/ /admin/episodes; do
   grep -qi '<html' "$TMPD/body" || fail "GET $path nao devolveu HTML"
   ok "GET $path 200 com HTML"
 done
+# /admin sem barra: redirect relativo (sem host/porta), que depois resolve para HTML
+expect 301 'GET /admin' GET "$BASE/admin"
+LOC=$(grep -i '^location:' "$TMPD/head" | sed -E 's/^[^:]+: *//' | tr -d '')
+[ "$LOC" = '/admin/' ] || fail "redirect de /admin deveria ser relativo '/admin/', veio '$LOC'"
+expect 200 'seguir redirect de /admin' GET "$BASE$LOC"
+grep -qi '<html' "$TMPD/body" || fail 'redirect de /admin nao levou a HTML'
+ok '/admin = 301 com Location relativo /admin/ e destino 200 HTML'
+
 expect 200 'GET /index.html' GET "$BASE/index.html"
 grep -qi '^cache-control: no-cache' "$TMPD/head" || fail 'index.html sem Cache-Control: no-cache'
 ok 'index.html do PWA com Cache-Control: no-cache'
+
+# em producao a API recusa valores de exemplo no SESSION_SECRET
+if dc run --rm --no-deps -T -e SESSION_SECRET=troque-por-um-segredo-longo-e-aleatorio-0123456789 api >"$TMPD/refuse.log" 2>&1; then
+  fail 'API iniciou com SESSION_SECRET de exemplo'
+fi
+grep -q 'SESSION_SECRET' "$TMPD/refuse.log" || fail "recusa sem citar SESSION_SECRET: $(tail -3 "$TMPD/refuse.log")"
+ok 'API recusa SESSION_SECRET de exemplo em producao'
 
 LOGIN="$BASE/api/auth/login"
 JSON='Content-Type: application/json'
