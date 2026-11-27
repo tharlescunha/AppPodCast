@@ -1,7 +1,10 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { sql } from 'drizzle-orm';
 import type { Config } from './config.js';
+import multipart from '@fastify/multipart';
 import { authRoutes } from './auth/routes.js';
+import { MAX_COVER_BYTES } from './covers/images.js';
+import { topicRoutes } from './topics/routes.js';
 import { createDb, type Db } from './db/client.js';
 
 declare module 'fastify' {
@@ -28,6 +31,8 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
 
   // chamada direta (sem encapsulamento) para que app.requireAuth fique visível aos demais módulos
   await authRoutes(app);
+  await app.register(multipart, { limits: { fileSize: MAX_COVER_BYTES, files: 1 } });
+  await topicRoutes(app);
 
   app.get('/api/health', async (_req, reply) => {
     try {

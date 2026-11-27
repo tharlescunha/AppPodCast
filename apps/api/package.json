@@ -14,10 +14,12 @@
   },
   "dependencies": {
     "@appodcast/shared": "*",
+    "@fastify/multipart": "^10.1.9",
     "argon2": "^0.45.2",
     "drizzle-orm": "^0.36.4",
     "fastify": "^5.1.0",
     "postgres": "^3.4.5",
+    "sharp": "^0.35.5",
     "zod": "^3.23.8"
   },
   "devDependencies": {
