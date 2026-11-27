@@ -184,6 +184,29 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(204).send();
   });
 
+  app.post('/api/episodes/:id/retry', auth, async (req, reply) => {
+    const id = idSchema.safeParse((req.params as { id: string }).id);
+    if (!id.success) return reply.code(404).send({ error: 'not_found' });
+    // transição atômica: só 'error' volta para a fila
+    const [row] = await db
+      .update(episodes)
+      .set({ state: 'processing', errorMessage: null, updatedAt: new Date() })
+      .where(and(eq(episodes.id, id.data), eq(episodes.state, 'error')))
+      .returning({ id: episodes.id });
+    if (!row) {
+      const [existing] = await db
+        .select({ id: episodes.id })
+        .from(episodes)
+        .where(eq(episodes.id, id.data));
+      if (!existing) return reply.code(404).send({ error: 'not_found' });
+      return reply.code(409).send({
+        error: 'invalid_state',
+        message: 'Só episódios com erro podem ser reprocessados.',
+      });
+    }
+    return await loadDto(id.data);
+  });
+
   app.put('/api/episodes/:id/cover', auth, async (req, reply) => {
     const id = idSchema.safeParse((req.params as { id: string }).id);
     if (!id.success) return reply.code(404).send({ error: 'not_found' });
