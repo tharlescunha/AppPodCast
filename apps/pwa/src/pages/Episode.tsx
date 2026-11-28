@@ -9,7 +9,7 @@ import { ErrorState } from '../components/States';
 import { TopBar } from '../components/TopBar';
 import { formatDuration, progressPercent } from '../format';
 import { useLoad } from '../hooks';
-import { playEpisode } from '../player/playerStore';
+import { getPlayerState, playEpisode, setPlayerList } from '../player/playerStore';
 
 const STATUS_TEXT = { unheard: 'Não ouvido', inprogress: 'Em andamento', heard: 'Ouvido' } as const;
 
@@ -37,19 +37,21 @@ export function Episode() {
     }
   }
 
-  async function play() {
+  function play() {
     if (!e) return;
-    // A lista de reprodução é o tema do episódio (na ordem do tema); sem tema, só ele.
-    let list = [e];
+    // Síncrono dentro do clique (o iOS exige o gesto do usuário para iniciar o áudio).
+    playEpisode(e, [e]);
+    // Depois, sem bloquear: troca a lista pelo tema do episódio (na ordem do tema).
     if (e.topicId) {
-      try {
-        const siblings = await listEpisodes({ topicId: e.topicId });
-        if (siblings.some((s) => s.id === e.id)) list = siblings;
-      } catch {
-        /* toca só este episódio */
-      }
+      listEpisodes({ topicId: e.topicId }).then(
+        (siblings) => {
+          if (siblings.some((s) => s.id === e.id) && getPlayerState().current?.id === e.id) {
+            setPlayerList(siblings);
+          }
+        },
+        () => undefined, // continua tocando só este episódio
+      );
     }
-    playEpisode(e, list);
   }
 
   if (ep.error && !e) {

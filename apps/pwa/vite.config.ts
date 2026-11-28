@@ -18,7 +18,9 @@ export default defineConfig({
       filename: 'sw.ts',
       // O SW é registrado em main.tsx (registerSW); nada de script injetado.
       injectRegister: false,
-      registerType: 'autoUpdate',
+      // 'prompt': com 'autoUpdate' o plugin só recarrega no `activated` e nunca dispara onNeedRefresh;
+      // o fluxo de atualização é nosso (src/update.ts + main.tsx).
+      registerType: 'prompt',
       injectManifest: { rollupFormat: 'iife', globPatterns: ['**/*.{js,css,html,svg,png,webp,woff2}'] },
       manifest: {
         name: 'AppPodCast',

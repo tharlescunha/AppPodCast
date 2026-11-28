@@ -11,7 +11,8 @@ import { Login } from './pages/Login';
 import { Settings } from './pages/Settings';
 import { Topic } from './pages/Topic';
 import { EmptyState } from './components/States';
-import { getPlayerState } from './player/playerStore';
+import { isPlaying } from './player/playerStore';
+import { shouldApplyUpdate } from './update';
 import './styles.css';
 
 createRoot(document.getElementById('root')!).render(
@@ -40,14 +41,38 @@ createRoot(document.getElementById('root')!).render(
   </StrictMode>,
 );
 
-// Atualização automática do app. Nova versão: ativa na hora se nada está tocando;
-// com um episódio em reprodução, espera (reiniciar a página cortaria o áudio) e é
-// aplicada na próxima abertura. A Task 15 pode refinar o "quando é seguro".
+// Atualização do app (registerType 'prompt': o plugin avisa via onNeedRefresh e só
+// ativa o SW novo quando chamamos updateSW). A decisão de QUANDO aplicar é pura
+// (shouldApplyUpdate): nunca com áudio tocando; em segundo plano ou na abertura/reabertura
+// sim. Verificação periódica a cada 30 min para apps que ficam dias em segundo plano.
 if (import.meta.env.PROD) {
+  let updateAvailable = false;
+  const check = (coldStart: boolean) => {
+    if (
+      shouldApplyUpdate({
+        updateAvailable,
+        isPlaying: isPlaying(),
+        visibility: document.visibilityState === 'hidden' ? 'hidden' : 'visible',
+        coldStart,
+      })
+    ) {
+      updateAvailable = false;
+      void updateSW(true);
+    }
+  };
   const updateSW = registerSW({
     immediate: true,
     onNeedRefresh() {
-      if (!getPlayerState().current) void updateSW(true);
+      updateAvailable = true;
+      // logo após abrir (SW já esperando) conta como abertura a frio; achada no meio do uso,
+      // espera o app ir para segundo plano ou ser reaberto
+      check(performance.now() < 15_000);
     },
+    onRegisteredSW(_url, registration) {
+      if (registration) setInterval(() => void registration.update().catch(() => undefined), 30 * 60 * 1000);
+    },
+  });
+  document.addEventListener('visibilitychange', () => {
+    check(document.visibilityState === 'visible');
   });
 }

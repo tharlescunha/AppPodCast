@@ -1,13 +1,21 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Navigate, Outlet } from 'react-router-dom';
 import { me } from '../api';
 import { usePlayerState } from '../player/playerStore';
+import { cacheUsername, cachedUsername, clearCachedUsername, resolveSession, type SessionState } from '../session';
 import { BottomNav } from './BottomNav';
 import { CoverImage } from './CoverImage';
 import { PlayIcon } from './Icons';
 
 const UserContext = createContext<string>('');
+/** Nome do usuário (do servidor, ou o último conhecido quando offline). */
 export const useUser = () => useContext(UserContext);
+
+const OfflineContext = createContext<{ offline: boolean; retry: () => void }>({
+  offline: false,
+  retry: () => undefined,
+});
+export const useOffline = () => useContext(OfflineContext);
 
 /** Placeholder do mini-player: a Task 15 substitui por controles reais. */
 function MiniBar() {
@@ -25,25 +33,54 @@ function MiniBar() {
 }
 
 export function Layout() {
-  const [user, setUser] = useState<string | null | undefined>(undefined);
+  const [session, setSession] = useState<SessionState | undefined>(undefined);
   const { current } = usePlayerState();
-  useEffect(() => {
+
+  const check = useCallback(() => {
     me().then(
-      (r) => setUser(r.username),
-      () => setUser(null),
-    );
+      (r) => resolveSession({ ok: true, username: r.username }),
+      (error: unknown) => resolveSession({ ok: false, error }),
+    ).then((next) => {
+      if (next.kind === 'authenticated') cacheUsername(next.username);
+      if (next.kind === 'login') clearCachedUsername();
+      setSession(next);
+    });
   }, []);
-  if (user === undefined) return <div className="boot">Carregando…</div>;
-  if (user === null) return <Navigate to="/login" replace />;
+
+  useEffect(() => {
+    check();
+  }, [check]);
+
+  // Offline com cookie válido: ao voltar a rede, confirma a sessão de novo.
+  useEffect(() => {
+    if (session?.kind !== 'offline') return;
+    window.addEventListener('online', check);
+    return () => window.removeEventListener('online', check);
+  }, [session?.kind, check]);
+
+  if (session === undefined) return <div className="boot">Carregando…</div>;
+  if (session.kind === 'login') return <Navigate to="/login" replace />;
+  const offline = session.kind === 'offline';
+  const user = session.kind === 'authenticated' ? session.username : (cachedUsername() ?? '');
   return (
     <UserContext.Provider value={user}>
-      <div className={current ? 'app has-mini' : 'app'}>
-        <main className="main">
-          <Outlet />
-        </main>
-        <MiniBar />
-        <BottomNav />
-      </div>
+      <OfflineContext.Provider value={{ offline, retry: check }}>
+        <div className={current ? 'app has-mini' : 'app'}>
+          {offline && (
+            <div className="offline-banner" role="status">
+              <span>Sem conexão com o servidor</span>
+              <button type="button" className="banner-btn" onClick={check}>
+                Tentar de novo
+              </button>
+            </div>
+          )}
+          <main className="main">
+            <Outlet />
+          </main>
+          <MiniBar />
+          <BottomNav />
+        </div>
+      </OfflineContext.Provider>
     </UserContext.Provider>
   );
 }

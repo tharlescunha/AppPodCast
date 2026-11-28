@@ -134,6 +134,12 @@ img {
 .mini-title { flex: 1; font-weight: 600; font-size: 14px; }
 .mini-play { display: grid; place-items: center; width: 44px; height: 44px; color: var(--text); }
 
+.offline-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 16px; background: var(--surface-3); font-size: 14px; color: var(--muted);
+}
+.banner-btn { min-height: 44px; padding: 0 8px; border: 0; background: transparent; color: var(--accent); font-weight: 600; }
+
 /* ---------- controles ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;

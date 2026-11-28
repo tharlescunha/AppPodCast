@@ -4,7 +4,7 @@ import type { EpisodeDTO } from '@appodcast/shared';
 /**
  * STUB da Task 13. A Task 15 troca o INTERIOR deste módulo pelo motor de áudio real
  * (HTMLAudioElement, Media Session, progresso). Os nomes e as assinaturas exportados
- * aqui (`playEpisode`, `getPlayerState`, `usePlayerState`, `PlayerState`) são o contrato
+ * aqui (`playEpisode`, `setPlayerList`, `isPlaying`, `getPlayerState`, `usePlayerState`, `PlayerState`) são o contrato
  * com as telas e devem permanecer estáveis.
  */
 export interface PlayerState {
@@ -32,6 +32,16 @@ function subscribe(listener: () => void): () => void {
 
 export function usePlayerState(): PlayerState {
   return useSyncExternalStore(subscribe, getPlayerState, getPlayerState);
+}
+
+/** Há áudio tocando agora? (stub: false; a Task 15 lê o estado real do <audio>). */
+export function isPlaying(): boolean {
+  return false;
+}
+
+/** Troca a lista de reprodução sem mudar o episódio atual (ex.: lista resolvida depois do play). */
+export function setPlayerList(list: EpisodeDTO[]): void {
+  set({ ...state, list });
 }
 
 /** Toca `ep` dentro de `list` (a lista de onde foi aberto: tema, biblioteca, início). */
