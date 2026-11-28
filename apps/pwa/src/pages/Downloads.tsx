@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { listTopics } from '../api';
-import { confirmRemove } from '../components/DownloadButton';
+import { confirmRedownload, confirmRemove } from '../components/DownloadButton';
 import { CoverImage } from '../components/CoverImage';
 import { CloseIcon, DownloadIcon, PlayIcon, TrashIcon } from '../components/Icons';
 import { ProgressBar } from '../components/ProgressBar';
@@ -40,13 +40,11 @@ function Row({
 
   function redownload() {
     const target = fresh ?? ep;
-    if (
-      window.confirm(
-        `Baixar de novo “${ep.title}” (${formatBytes(target.sizeBytes)})? Se você não estiver no Wi-Fi, isso usa seus dados móveis.`,
-      )
-    ) {
-      void downloadsActions.start(target);
-    }
+    if (confirmRedownload(ep.title, target.sizeBytes, 'missing')) void downloadsActions.start(target);
+  }
+  function update() {
+    const target = fresh ?? ep;
+    if (confirmRedownload(ep.title, target.sizeBytes, 'stale')) void downloadsActions.start(target);
   }
   function remove() {
     if (confirmRemove(ep.title)) void downloadsActions.remove(ep.id);
@@ -101,7 +99,7 @@ function Row({
                 type="button"
                 className="btn"
                 aria-label={`Atualizar o download de ${ep.title}`}
-                onClick={() => void downloadsActions.start(fresh ?? ep)}
+                onClick={update}
               >
                 Atualizar
               </button>
@@ -161,6 +159,12 @@ export function Downloads() {
           </p>
         )}
       </header>
+
+      {snap.listUnconfirmed && (
+        <p className="dl-note warn" role="status">
+          Não foi possível confirmar a lista de episódios; seus downloads foram mantidos.
+        </p>
+      )}
 
       {!snap.supported ? (
         <EmptyState title="Downloads indisponíveis">

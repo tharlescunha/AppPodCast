@@ -15,8 +15,14 @@ export class FakeCache {
   readonly entries = new Map<string, Stored>();
   /** Se definido, o próximo `put` rejeita com este erro (cota estourada, por exemplo). */
   putError: Error | null = null;
+  /** Se definido, `put` espera por esta promessa antes de gravar (simula um put lento). */
+  putGate: Promise<void> | null = null;
+  /** Chamado quando um `put` começa. */
+  onPut: (() => void) | null = null;
 
   async put(req: string | Request, res: Response): Promise<void> {
+    this.onPut?.();
+    if (this.putGate) await this.putGate;
     if (this.putError) {
       const e = this.putError;
       this.putError = null;

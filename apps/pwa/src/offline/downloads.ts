@@ -28,6 +28,11 @@ export interface ReconcileResult {
   missing: string[];
   /** o episódio não existe mais no servidor: o download foi apagado */
   removed: string[];
+  /**
+   * 'empty-list': o servidor devolveu uma lista vazia havendo downloads. Isso não prova que tudo foi
+   * apagado (restauração de banco, falha), então nada foi removido.
+   */
+  skipped?: 'empty-list';
 }
 
 export interface DownloadsUsage {
@@ -72,6 +77,8 @@ export class Downloads {
   /** Fila de um por vez: baixar vários episódios em paralelo só disputaria a rede do celular. */
   private tail: Promise<unknown> = Promise.resolve();
   private persistAsked = false;
+  /** Contador de remoções por episódio: um download iniciado ANTES de uma remoção não pode gravar nada depois dela. */
+  private readonly removals = new Map<string, number>();
 
   constructor(opts: DownloadsOptions = {}) {
     this.cacheName = opts.cacheName ?? AUDIO_CACHE;
@@ -155,7 +162,10 @@ export class Downloads {
     signal?: AbortSignal,
   ): Promise<void> {
     if (signal?.aborted) return Promise.reject(abortError());
-    const job = this.enqueue(() => (signal?.aborted ? Promise.reject(abortError()) : this.runDownload(ep, onProgress, signal)));
+    const epoch = this.removals.get(ep.id) ?? 0;
+    const job = this.enqueue(() =>
+      signal?.aborted ? Promise.reject(abortError()) : this.runDownload(ep, onProgress, signal, epoch),
+    );
     if (!signal) return job;
     // cancelar enquanto ainda está na fila rejeita na hora (o job sai da fila sozinho ao chegar a vez)
     return new Promise<void>((resolve, reject) => {
@@ -169,8 +179,11 @@ export class Downloads {
     ep: EpisodeDTO,
     onProgress: ((received: number, total: number) => void) | undefined,
     signal: AbortSignal | undefined,
+    epoch: number,
   ): Promise<void> {
     const url = audioUrl(ep);
+    /** cancelado, ou o episódio foi removido depois que este download começou */
+    const cancelled = () => signal?.aborted === true || (this.removals.get(ep.id) ?? 0) !== epoch;
     if (await this.has(ep)) {
       onProgress?.(ep.sizeBytes, ep.sizeBytes);
       return;
@@ -223,7 +236,7 @@ export class Downloads {
     if (received === 0 || (expected !== null && !encoded && received !== expected)) {
       throw new DownloadError('O download foi interrompido antes de terminar.');
     }
-    if (signal?.aborted) throw abortError();
+    if (cancelled()) throw abortError();
 
     const headers: Record<string, string> = {
       'Content-Type': type,
@@ -234,11 +247,17 @@ export class Downloads {
     if (etag) headers.ETag = etag;
 
     const cache = await this.openCache(this.cacheName);
+    if (cancelled()) throw abortError();
     try {
       await cache.put(url, new Response(blob, { headers }));
     } catch (e) {
       await cache.delete(url).catch(() => undefined); // cota estourada pode deixar meia entrada
       throw e;
+    }
+    if (cancelled()) {
+      // removido (ou cancelado) durante o put: não deixa arquivo nem linha
+      await cache.delete(url).catch(() => undefined);
+      throw abortError();
     }
     const row: DownloadedEpisode = {
       id: ep.id,
@@ -248,6 +267,11 @@ export class Downloads {
       downloadedAt: Date.now(),
     };
     await this.index.put(row);
+    if (cancelled()) {
+      await this.index.delete(ep.id);
+      await cache.delete(url).catch(() => undefined);
+      throw abortError();
+    }
     await this.dropOtherVersions(cache, ep.id, pathOf(url));
     await this.fetchCovers(ep);
     this.askPersist();
@@ -295,8 +319,13 @@ export class Downloads {
 
   // ------------------------------------------------------------------ remoção
 
+  /**
+   * Remove arquivo, capas e linha. Entra na mesma fila dos downloads (roda depois de um download em
+   * andamento do mesmo episódio) e invalida, na hora, qualquer download desse episódio já iniciado.
+   */
   async remove(episodeId: string): Promise<void> {
-    await this.removeNow(episodeId);
+    this.removals.set(episodeId, (this.removals.get(episodeId) ?? 0) + 1);
+    await this.enqueue(() => this.removeNow(episodeId));
   }
 
   private async removeNow(id: string): Promise<void> {
@@ -330,9 +359,16 @@ export class Downloads {
     return this.enqueue(async () => {
       const byId = new Map(current.map((e) => [e.id, e]));
       const result: ReconcileResult = { stale: [], missing: [], removed: [] };
-      for (const row of await this.index.all()) {
+      const rows = await this.index.all();
+      // Lista vazia com downloads no aparelho: não dá para distinguir "tudo apagado" de uma falha ou
+      // de um banco restaurado. Falha segura: não remove nada.
+      const emptyList = current.length === 0 && rows.length > 0;
+      if (emptyList) result.skipped = 'empty-list';
+      for (const row of rows) {
         const now = byId.get(row.id);
-        if (!now) {
+        if (emptyList) {
+          if (!(await this.hasFile(row.id, row.version))) result.missing.push(row.id);
+        } else if (!now) {
           await this.removeNow(row.id);
           result.removed.push(row.id);
         } else if (!(await this.hasFile(row.id, row.version))) {

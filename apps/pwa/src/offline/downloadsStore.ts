@@ -31,6 +31,8 @@ export interface DownloadsSnapshot {
   /** a versão atual do episódio no servidor, para "Atualizar" e "Baixar de novo" */
   fresh: Readonly<Record<string, EpisodeDTO>>;
   usage: DownloadsUsage;
+  /** a última conferência recebeu uma lista vazia do servidor e manteve os downloads por segurança */
+  listUnconfirmed: boolean;
 }
 
 export type DownloadsLike = Pick<Downloads, 'download' | 'remove' | 'list' | 'usage' | 'reconcile'>;
@@ -57,8 +59,17 @@ export function downloadStateOf(
 
 const PROGRESS_MS = 250; // a barra de progresso re-renderiza no máximo ~4x por segundo
 
-function messageOf(e: unknown): string {
+/** Cota estourada: Chrome/Firefox/Safari a reportam com nomes e códigos diferentes. */
+function isQuotaError(e: unknown): boolean {
+  const x = e as { name?: string; code?: number } | null;
+  return (
+    x?.name === 'QuotaExceededError' || x?.name === 'NS_ERROR_DOM_QUOTA_REACHED' || x?.code === 22 || x?.code === 1014
+  );
+}
+
+export function messageOf(e: unknown): string {
   if (e instanceof DownloadError) return e.message;
+  if (isQuotaError(e)) return 'Sem espaço no aparelho. Apague downloads e tente de novo.';
   return 'Não foi possível baixar. Confira a conexão e tente de novo.';
 }
 
@@ -90,6 +101,7 @@ export class DownloadsStore {
       missing: [],
       fresh: {},
       usage: { count: 0, bytes: 0 },
+      listUnconfirmed: false,
     };
   }
 
@@ -220,7 +232,7 @@ export class DownloadsStore {
         const e = byId.get(id);
         if (e) fresh[id] = e;
       }
-      this.set({ stale: r.stale, missing: r.missing, fresh });
+      this.set({ stale: r.stale, missing: r.missing, fresh, listUnconfirmed: r.skipped === 'empty-list' });
       await this.refresh();
     };
     this.reconciling = run()

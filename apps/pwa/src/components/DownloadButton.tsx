@@ -8,6 +8,14 @@ export function confirmRemove(title: string): boolean {
   return window.confirm(`Remover o download de “${title}”? Para ouvir sem internet, será preciso baixar de novo.`);
 }
 
+/** Pergunta antes de baixar de novo / atualizar: gasta dados se não estiver no Wi-Fi. */
+export function confirmRedownload(title: string, bytes: number, kind: 'stale' | 'missing'): boolean {
+  const what = kind === 'stale' ? 'Atualizar o download de' : 'Baixar de novo';
+  return window.confirm(
+    `${what} “${title}” (${formatBytes(bytes)})? Se você não estiver no Wi-Fi, isso usa seus dados móveis.`,
+  );
+}
+
 /**
  * Botão de download de um episódio, com os estados Baixar / Baixando 43% / Baixado + remover /
  * Atualizar. `icon` (44px) vai nas linhas de lista; `full` na tela do episódio.
@@ -18,7 +26,10 @@ export function DownloadButton({ ep, variant }: { ep: EpisodeDTO; variant: 'icon
   const { kind, percent, error } = downloadStateOf(snap, ep);
   const busy = kind === 'queued' || kind === 'downloading';
 
-  const start = () => void downloadsActions.start(ep);
+  const start = () => {
+    if ((kind === 'stale' || kind === 'missing') && !confirmRedownload(ep.title, ep.sizeBytes, kind)) return;
+    void downloadsActions.start(ep);
+  };
   const cancel = () => downloadsActions.cancel(ep.id);
   const remove = () => {
     if (confirmRemove(ep.title)) void downloadsActions.remove(ep.id);
