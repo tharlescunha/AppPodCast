@@ -417,7 +417,7 @@ describe('falhas de I/O não derrubam o processo', () => {
     fault.writeError = 'ENOSPC';
     const res = await putStream(uploadId, slowBody(PART));
     expect(res.statusCode).toBe(500);
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 300));
     expect(crashes).toEqual([]);
     expect(await lsOrEmpty(join(mediaDir(), 'tmp', 'uploads', uploadId))).toEqual([]);
     // depois da falha o upload segue utilizável
@@ -430,7 +430,7 @@ describe('falhas de I/O não derrubam o processo', () => {
     fault.writeError = 'ENOENT';
     const res = await putStream(uploadId, slowBody(PART));
     expect(res.statusCode).toBe(410);
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 300));
     expect(crashes).toEqual([]);
     expect((await lsOrEmpty(join(mediaDir(), 'tmp', 'uploads', uploadId))).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
@@ -442,7 +442,7 @@ describe('falhas de I/O não derrubam o processo', () => {
     const dest = join(mediaDir(), 'tmp', 'uploads', id, 'assembled.tmp');
     fault.writeError = 'ENOSPC';
     await expect(assemble(mediaDir(), id, dest, 3)).rejects.toMatchObject({ code: 'ENOSPC' });
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 300));
     expect(crashes).toEqual([]);
     expect(await exists(dest)).toBe(false);
   });
@@ -452,7 +452,7 @@ describe('falhas de I/O não derrubam o processo', () => {
     fault.writeError = 'ENOSPC';
     const res = await complete(uploadId);
     expect(res.statusCode).toBe(500);
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 300));
     expect(crashes).toEqual([]);
     expect(await t.app.db.select().from(episodes)).toHaveLength(0);
     expect(await lsOrEmpty(join(mediaDir(), 'tmp', 'uploads', uploadId))).not.toContain('assembled.tmp');

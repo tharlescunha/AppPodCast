@@ -7,7 +7,13 @@ const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']
 export const PLACEHOLDER_PREFIX = 'troque';
 
 const envSchema = z.object({
-  DATABASE_URL: z.string().min(1),
+  // Ou DATABASE_URL pronta, ou as partes POSTGRES_* (a senha é codificada na URL por nós).
+  DATABASE_URL: z.string().optional(),
+  POSTGRES_PASSWORD: z.string().optional(),
+  POSTGRES_USER: z.string().min(1).default('podcast'),
+  POSTGRES_HOST: z.string().min(1).default('postgres'),
+  POSTGRES_PORT: z.coerce.number().int().min(1).max(65535).default(5432),
+  POSTGRES_DB: z.string().min(1).default('podcast'),
   SESSION_SECRET: z.string().min(16, 'deve ter ao menos 16 caracteres'),
   ADMIN_USERNAME: z.string().min(1),
   ADMIN_PASSWORD: z.string().min(1),
@@ -26,7 +32,7 @@ const envSchema = z.object({
       const s = v.trim().toLowerCase();
       if (s === 'true') return true;
       if (s === 'false' || s === '') return false;
-      if (/^[1-9]d*$/.test(s)) return Number(s);
+      if (/^[1-9]\d*$/.test(s)) return Number(s);
       ctx.addIssue({ code: 'custom', message: "use 'true', 'false' ou um inteiro positivo" });
       return z.NEVER;
     }),
@@ -53,6 +59,45 @@ export interface Config {
   loginRateLimitWindowMs: number;
 }
 
+/**
+ * Monta a URL do banco. `DATABASE_URL` pronta tem de ser uma URL válida; sem ela, usa as partes
+ * `POSTGRES_*` com usuário/senha/banco passados por encodeURIComponent (uma senha com / @ : + = %
+ * não quebra a URL). Lança Error em pt-BR com a causa.
+ */
+export function resolveDatabaseUrl(e: {
+  DATABASE_URL?: string;
+  POSTGRES_PASSWORD?: string;
+  POSTGRES_USER: string;
+  POSTGRES_HOST: string;
+  POSTGRES_PORT: number;
+  POSTGRES_DB: string;
+}): string {
+  const given = e.DATABASE_URL?.trim();
+  if (given) {
+    let u: URL;
+    try {
+      u = new URL(given);
+      decodeURIComponent(u.password);
+      decodeURIComponent(u.username);
+    } catch {
+      throw new Error(
+        'DATABASE_URL: não é uma URL válida. Se a senha do banco tem caracteres especiais (/ @ : + = % #), ' +
+          'use POSTGRES_PASSWORD (a API monta a URL e codifica a senha) ou codifique a senha na URL; ' +
+          'para gerar uma senha segura sem caracteres especiais: openssl rand -hex 24',
+      );
+    }
+    if (u.protocol !== 'postgres:' && u.protocol !== 'postgresql:') {
+      throw new Error("DATABASE_URL: deve começar com postgres:// ou postgresql://");
+    }
+    return given;
+  }
+  if (e.POSTGRES_PASSWORD === undefined || e.POSTGRES_PASSWORD === '') {
+    throw new Error('DATABASE_URL: informe DATABASE_URL ou POSTGRES_PASSWORD (com POSTGRES_HOST/USER/DB se necessário)');
+  }
+  const enc = encodeURIComponent;
+  return `postgres://${enc(e.POSTGRES_USER)}:${enc(e.POSTGRES_PASSWORD)}@${e.POSTGRES_HOST}:${e.POSTGRES_PORT}/${enc(e.POSTGRES_DB)}`;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
@@ -62,6 +107,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     throw new Error(`Configuração inválida (variáveis de ambiente): ${detalhes}`);
   }
   const e = parsed.data;
+  let databaseUrl: string;
+  try {
+    databaseUrl = resolveDatabaseUrl(e);
+  } catch (err) {
+    throw new Error(`Configuração inválida (variáveis de ambiente): ${(err as Error).message}`);
+  }
   if (env.NODE_ENV === 'production') {
     const problemas: string[] = [];
     const isPlaceholder = (v: string) => v.trim().toLowerCase().startsWith(PLACEHOLDER_PREFIX);
@@ -82,7 +133,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     }
   }
   return {
-    databaseUrl: e.DATABASE_URL,
+    databaseUrl,
     mediaDir: e.MEDIA_DIR,
     sessionSecret: e.SESSION_SECRET,
     adminUsername: e.ADMIN_USERNAME,

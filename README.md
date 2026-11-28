@@ -38,7 +38,7 @@ Edite o `.env`. Em produção a API **não inicia** com valores de exemplo (pref
 
 ```bash
 openssl rand -base64 48      # use a saída em SESSION_SECRET
-openssl rand -base64 24      # use a saída em POSTGRES_PASSWORD e outra em ADMIN_PASSWORD
+openssl rand -hex 24         # use a saída em POSTGRES_PASSWORD (só hexadecimal) e outra em ADMIN_PASSWORD
 ```
 
 Variáveis principais do `.env`:
@@ -154,7 +154,7 @@ As migrações do banco rodam sozinhas quando a API sobe. Faça um backup antes.
 - **Disco cheio**: veja `docker system df` e o tamanho do volume `media`; apague episódios antigos no painel e rode backups com `--keep`.
 - **Conversão de wav/flac falhou**: o episódio fica com estado **erro** no painel, com a mensagem; use **Tentar de novo** ou envie o arquivo em mp3/m4a.
 - **Logs**: `docker compose logs -f api` (ou `gateway`, `postgres`).
-- **App não atualiza no celular**: feche e abra o app; ele avisa quando há versão nova.
+- **App não atualiza no celular**: a versão nova é aplicada sozinha, sem aviso, quando nada está tocando (ou na próxima vez que você abrir o app). Se não mudou, feche o app por completo e abra de novo.
 
 ## Desenvolvimento e testes
 

@@ -25,7 +25,11 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://podcast:${POSTGRES_PASSWORD:-podcast}@postgres:5432/podcast
+      # a API monta a URL do banco e codifica a senha (qualquer caractere funciona)
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: podcast
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-podcast}
+      POSTGRES_DB: podcast
       MEDIA_DIR: /data/media
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
@@ -86,7 +90,9 @@ services:
   # Tunel Cloudflare (opcional): docker compose --profile tunnel up -d
   # No Cloudflare, aponte o servico do tunel para http://gateway:80
   cloudflared:
-    image: cloudflare/cloudflared
+    # versao fixa (nao :latest). Para atualizar: escolha um tag em
+    # https://hub.docker.com/r/cloudflare/cloudflared/tags, troque aqui e rode docker compose pull cloudflared
+    image: cloudflare/cloudflared:2025.8.1
     restart: unless-stopped
     profiles: ["tunnel"]
     command: tunnel --no-autoupdate run
