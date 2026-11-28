@@ -7,9 +7,13 @@
   "scripts": {
     "test": "npm run test --workspaces --if-present",
     "build": "npm run build --workspaces --if-present",
-    "lint": "npm run lint --workspaces --if-present"
+    "lint": "npm run lint --workspaces --if-present",
+    "smoke:compose": "bash scripts/smoke-compose.sh",
+    "test:backup": "bash scripts/test-backup.sh",
+    "e2e": "bash scripts/e2e.sh"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "typescript": "^5.6.3",
     "vitest": "^2.1.8"
   }

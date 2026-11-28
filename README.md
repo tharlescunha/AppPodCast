@@ -1,0 +1,170 @@
+# AppPodCast
+
+Seu podcast de estudo, privado e no seu servidor. Você gera áudios com IA, envia pelo painel de administração e escuta no celular por um app instalável (PWA), com fila, retomada de onde parou, controles na tela de bloqueio e downloads para ouvir offline.
+
+## Arquitetura
+
+```
+ celular (PWA)   computador (painel /admin)
+        \              /
+         HTTPS (Cloudflare Tunnel)
+                |
+          cloudflared  --------- (opcional, perfil "tunnel")
+                |
+        gateway (nginx :80)  <-- publicado no host em GATEWAY_PORT (padrao 8080)
+         /api/*  /admin/*  /*
+          |        |        |
+         api     admin     pwa        (api: Fastify + ffmpeg; admin/pwa: estaticos)
+          |
+   postgres (volume pgdata)      api grava os audios no volume media
+```
+
+Serviços do `docker-compose.yml`: `postgres`, `api`, `admin`, `pwa`, `gateway` e, opcionalmente, `cloudflared`. Volumes nomeados: `pgdata` (banco) e `media` (áudios e capas).
+
+## Requisitos
+
+- Docker com Docker Compose v2 (`docker compose version`). Linux, ou Windows com Docker Desktop.
+- Espaço em disco para os áudios (o limite por arquivo é 2 GiB).
+- Para o acesso de fora de casa: uma conta Cloudflare com um túnel (veja abaixo).
+
+## Início rápido
+
+```bash
+git clone <url-do-repositorio> appodcast && cd appodcast
+cp .env.example .env
+```
+
+Edite o `.env`. Em produção a API **não inicia** com valores de exemplo (prefixo `troque`), `SESSION_SECRET` com menos de 32 caracteres ou `ADMIN_PASSWORD` com menos de 12. Gere valores fortes:
+
+```bash
+openssl rand -base64 48      # use a saída em SESSION_SECRET
+openssl rand -base64 24      # use a saída em POSTGRES_PASSWORD e outra em ADMIN_PASSWORD
+```
+
+Variáveis principais do `.env`:
+
+| Variável | Para quê |
+| --- | --- |
+| `GATEWAY_PORT` | porta do host que serve o app (padrão 8080) |
+| `POSTGRES_PASSWORD` | senha do banco do compose |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | usuário e senha do painel, criados **só na primeira subida** |
+| `SESSION_SECRET` | segredo das sessões |
+| `TUNNEL_TOKEN` | token do Cloudflare Tunnel (só se usar o serviço `cloudflared`) |
+
+Suba tudo (a primeira vez compila as imagens e demora alguns minutos):
+
+```bash
+docker compose up -d --build
+docker compose ps          # tudo deve ficar "healthy"
+```
+
+Abra `http://localhost:8080/admin/` e entre com `ADMIN_USERNAME` / `ADMIN_PASSWORD`. O app do celular fica em `http://localhost:8080/`.
+
+> `ADMIN_PASSWORD` só vale na primeira subida (usuário único). Para trocar depois, veja "Trocar a senha".
+
+## Acesso de fora de casa (Cloudflare Tunnel)
+
+**Já tenho um túnel.** No painel Zero Trust, no túnel existente, adicione um *Public Hostname* (por exemplo `podcast.seudominio.com`) e aponte o serviço para:
+
+- `http://gateway:80`, se o `cloudflared` roda na mesma rede do compose deste projeto; ou
+- `http://localhost:8080` (troque pela sua `GATEWAY_PORT`), se o `cloudflared` roda no próprio host.
+
+**Quero usar o `cloudflared` embutido.** Crie um túnel, copie o token para `TUNNEL_TOKEN` no `.env`, aponte o serviço do túnel para `http://gateway:80` e suba com o perfil:
+
+```bash
+docker compose --profile tunnel up -d
+```
+
+**Segurança (importante).** O gateway confia no cabeçalho `CF-Connecting-IP` para saber o IP real do cliente (usado no limite de tentativas de login). Se a porta `GATEWAY_PORT` ficar acessível direto pela internet, qualquer pessoa pode forjar esse cabeçalho e burlar o limite. Mantenha-a só na LAN/loopback: com `cloudflared` embutido ou no host, use `GATEWAY_PORT=127.0.0.1:8080` no `.env` (a porta fica só no próprio servidor); se precisar acessar pela LAN, deixe `8080` e bloqueie a porta para a internet no firewall, sem port-forward no roteador. Como camada extra, proteja o hostname com **Cloudflare Access** (login por e-mail antes de chegar ao app). Obs.: se usar Access, o app instalado no celular precisa conseguir passar pelo desafio; teste antes.
+
+## Primeiro uso
+
+1. Em `/admin/`, entre e abra **Temas**: crie os temas (grupos) que quiser, como "Direito Civil" ou "Inglês".
+2. Abra **Enviar** e arraste os áudios (vários de uma vez). Formatos: mp3, m4a, aac, ogg, wav e flac, até 2 GiB cada.
+3. Em **Episódios**, abra cada um, ajuste título, descrição, notas, capa e tema, e clique **Publicar**. Rascunhos não aparecem no app do celular.
+
+Detalhes do envio: o arquivo é cortado em partes de 20 MiB, enviadas com retomada (se a conexão cair, ele continua de onde parou). Isso respeita o limite de ~100 MB por requisição do túnel da Cloudflare. wav e flac são convertidos para m4a pelo servidor (o episódio fica "convertendo" até terminar). Se a conversão falhar, ele aparece como **erro** com o botão **Tentar de novo**.
+
+## Instalar o app no celular
+
+- **iPhone (Safari):** abra o endereço do app, toque em **Compartilhar** e depois em **Adicionar à Tela de Início**. Abra pelo ícone criado.
+- **Android (Chrome):** abra o endereço, menu **⋮** e **Instalar app** (ou **Adicionar à tela inicial**).
+
+Entre com o mesmo usuário e senha do painel.
+
+No app: fila e reprodução contínua, velocidade, ±15 s, soneca, retomada da posição e controles na tela de bloqueio/fone/carro. O progresso é sincronizado com o servidor: você pode parar no celular e continuar em outro aparelho (a escrita mais recente vence). Para ouvir sem internet, toque em **Baixar** no episódio (ou **Baixar tema inteiro**) enquanto estiver no Wi-Fi; a aba **Downloads** gerencia o que está salvo. Se um episódio for apagado no painel, o download correspondente some do aparelho.
+
+## Trocar a senha do painel
+
+```bash
+docker compose exec api npm run set-password -- 'nova-senha-forte-aqui'
+```
+
+Isso troca a senha do usuário único e encerra todas as sessões abertas. Alterar `ADMIN_PASSWORD` no `.env` depois da primeira subida **não** troca a senha.
+
+## Backup e restauração
+
+Backup completo (banco + mídia) em uma pasta datada:
+
+```bash
+bash scripts/backup.sh /caminho/dos/backups            # cria appodcast-AAAAMMDD-HHMM/
+bash scripts/backup.sh --keep 14 /caminho/dos/backups  # e mantém só os 14 mais recentes
+```
+
+Cada backup tem `db.sql.gz` (pg_dump feito dentro do container), `media.tar.gz` e `MANIFEST.txt` (data, commit, tamanhos e sha256). O script confere a integridade antes de concluir e não deixa backup pela metade. Ele não imprime segredos, mas **o backup contém todos os seus dados e o hash da senha**: guarde em local protegido.
+
+Backup diário às 03:30 com `cron` (`crontab -e`), mantendo 14:
+
+```cron
+30 3 * * * cd /caminho/appodcast && bash scripts/backup.sh --keep 14 /mnt/backup/appodcast >> /var/log/appodcast-backup.log 2>&1
+```
+
+Uma cópia na mesma máquina não protege contra falha do disco: copie a pasta de backups para outro disco ou máquina (`rsync -a /mnt/backup/appodcast/ usuario@outro:/destino/`).
+
+Restaurar (SUBSTITUI banco e mídia atuais):
+
+```bash
+bash scripts/restore.sh /caminho/dos/backups/appodcast-20261128-0330
+```
+
+O script valida os arquivos e os sha256, mostra o que será sobrescrito e exige que você digite `restaurar`. Ele para `api` e `gateway`, restaura o banco e a mídia e sobe a stack de novo. Depois de restaurar em uma máquina nova, a senha do painel é a que existia no backup. O `.env` não faz parte do backup: guarde uma cópia dele à parte.
+
+Testar os scripts (usa o projeto compose descartável `appodcast-backup-test`, porta 18081): `npm run test:backup`.
+
+## Atualizar
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+As migrações do banco rodam sozinhas quando a API sobe. Faça um backup antes.
+
+## Solução de problemas
+
+- **Login dá 429 ("Muitas tentativas")**: são 5 falhas por minuto por IP; espere um minuto.
+- **Túnel mostra 502/1033**: confira `docker compose ps` (o `gateway` precisa estar `healthy`), o serviço do hostname no Cloudflare (`http://gateway:80` ou `http://localhost:8080`) e `docker compose logs -f cloudflared` se usar o embutido.
+- **API não sobe**: `docker compose logs api`. Valores de exemplo, `SESSION_SECRET` curto ou `ADMIN_PASSWORD` curta são recusados em produção.
+- **Disco cheio**: veja `docker system df` e o tamanho do volume `media`; apague episódios antigos no painel e rode backups com `--keep`.
+- **Conversão de wav/flac falhou**: o episódio fica com estado **erro** no painel, com a mensagem; use **Tentar de novo** ou envie o arquivo em mp3/m4a.
+- **Logs**: `docker compose logs -f api` (ou `gateway`, `postgres`).
+- **App não atualiza no celular**: feche e abra o app; ele avisa quando há versão nova.
+
+## Desenvolvimento e testes
+
+```bash
+npm install
+npm test                 # testes de todos os pacotes (os da API precisam de um Postgres, veja docker-compose.dev.yml)
+npm run build
+npm run smoke:compose    # stack completa em projeto descartável (porta 18080)
+npm run test:backup      # backup/restauração ponta a ponta (porta 18081)
+npm run e2e              # Playwright com o Chrome/Edge do sistema (porta 18082)
+```
+
+## Limitações conhecidas
+
+- Usuário único; sem cadastro de outras pessoas.
+- O app depende de HTTPS para instalar e para o service worker (o túnel da Cloudflare já entrega); `http://localhost` funciona só para testar.
+- Só **pode ser confirmado em aparelho real**, e por isso está em [docs/checklist-aparelho-real.md](docs/checklist-aparelho-real.md): botões anterior/próximo versus ±15 s na tela de bloqueio do iPhone, controles do carro/Bluetooth, avanço automático com a tela bloqueada, arrastar a barra no Safari, arquivos offline muito grandes (≥ 100 MB) no iOS e a remoção de downloads pelo sistema (o iOS pode limpar o armazenamento do app).
+- Arquivos muito grandes baixados para offline são montados em memória antes de gravar; em aparelhos com pouca RAM prefira baixar episódios menores.
+- A restauração substitui tudo: não há restauração parcial (um episódio só).
