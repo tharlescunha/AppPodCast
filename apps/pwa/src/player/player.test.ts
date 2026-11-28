@@ -1,4 +1,4 @@
-import type { EpisodeDTO } from '@appodcast/shared';
+import type { EpisodeDTO, ProgressDTO } from '@appodcast/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Player, type AudioLike } from './player';
 import { PlayQueue } from './queue';
@@ -77,6 +77,22 @@ class FakeSync {
   }
   async markCompleted(id: string): Promise<void> {
     this.completed.push(id);
+  }
+  pullListeners: Array<(rows: ProgressDTO[]) => void> = [];
+  onPulled(fn: (rows: ProgressDTO[]) => void): () => void {
+    this.pullListeners.push(fn);
+    return () => undefined;
+  }
+  /** simula um pull que trouxe estas linhas */
+  pulled(rows: Array<{ episodeId: string; positionSeconds: number }>): void {
+    this.pullListeners.forEach((l) => l(rows as ProgressDTO[]));
+  }
+  pulling: Promise<void> | null = null;
+  isPulling(): boolean {
+    return this.pulling !== null;
+  }
+  waitForPull(): Promise<void> {
+    return this.pulling ?? Promise.resolve();
   }
 }
 
@@ -238,6 +254,118 @@ describe('Player: retomada e progresso', () => {
     c.player.play(q(['b']));
     expect(c.sync.flushes).toBe(before + 1);
     expect(c.audio.src).toBe('/a/b');
+  });
+});
+
+describe('Player: pull de outro aparelho (C1)', () => {
+  it('pausado e carregado: um pull com posição 30 s mais nova move o áudio', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 100);
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.pause();
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 300 }]);
+    expect(c.audio.currentTime).toBe(300);
+    expect(c.player.getTick().position).toBe(300);
+  });
+
+  it('nunca busca com o áudio tocando', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    expect(c.audio.paused).toBe(false);
+    c.audio.currentTime = 10;
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 300 }]);
+    expect(c.audio.currentTime).toBe(10);
+  });
+
+  it('diferença de até 2 s, outro episódio ou sem episódio: ignora', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 100);
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.pause();
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 101.5 }]);
+    expect(c.audio.currentTime).toBe(100);
+    c.sync.pulled([{ episodeId: 'zzz', positionSeconds: 500 }]);
+    expect(c.audio.currentTime).toBe(100);
+  });
+
+  it('posição do servidor perto do fim (concluído lá) leva ao começo', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 100);
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.pause();
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 598 }]);
+    expect(c.audio.currentTime).toBe(0);
+  });
+
+  it('não passa por cima de uma busca pendente do usuário (antes do loadedmetadata)', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    c.audio.pause();
+    c.player.seekTo(50); // metadados ainda não chegaram: fica pendente
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 300 }]);
+    await loaded(c);
+    expect(c.audio.currentTime).toBe(50);
+  });
+
+  it('antes dos metadados, um pull ajusta o alvo da retomada', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 100);
+    c.player.play(q(['a']));
+    c.audio.pause();
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 400 }]);
+    await loaded(c);
+    expect(c.audio.currentTime).toBe(400);
+  });
+
+  it('toggle com o episódio carregado e pull em andamento espera o pull e toca da posição nova', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 100);
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.pause();
+    const before = c.audio.playCalls;
+    let done!: () => void;
+    c.sync.pulling = new Promise<void>((r) => (done = r));
+    c.player.toggle();
+    expect(c.audio.playCalls).toBe(before); // ainda esperando
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 300 }]);
+    expect(c.audio.currentTime).toBe(300);
+    done();
+    await tick();
+    expect(c.audio.playCalls).toBe(before + 1);
+    expect(c.audio.paused).toBe(false);
+    expect(c.audio.currentTime).toBe(300);
+  });
+
+  it('segundo toque durante a espera cancela o play', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.pause();
+    const before = c.audio.playCalls;
+    let done!: () => void;
+    c.sync.pulling = new Promise<void>((r) => (done = r));
+    c.player.toggle();
+    c.player.toggle();
+    done();
+    await tick();
+    expect(c.audio.playCalls).toBe(before);
+    expect(c.audio.paused).toBe(true);
+    expect(c.player.getState().buffering).toBe(false);
+  });
+
+  it('sem pull em andamento o toggle toca na hora (gesto do usuário)', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.pause();
+    const before = c.audio.playCalls;
+    c.player.toggle();
+    expect(c.audio.playCalls).toBe(before + 1);
   });
 });
 

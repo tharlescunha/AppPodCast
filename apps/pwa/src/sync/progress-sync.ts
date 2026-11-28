@@ -57,6 +57,10 @@ function isPermanent(err: unknown): boolean {
 
 /** Máximo que um carimbo novo pode passar do último carimbo do servidor (relógio adiantado). */
 export const MAX_AHEAD_MS = 60_000;
+/** Quanto `resume()` espera por um pull em andamento antes de usar o que já tem. */
+export const RESUME_WAIT_MS = 2500;
+/** Intervalo mínimo entre syncs disparados por visible/focus/pageshow. */
+export const VISIBLE_SYNC_MIN_MS = 5000;
 
 /**
  * Sincronização de progresso offline-first. Regras de mesclagem (o servidor é a referência;
@@ -85,6 +89,10 @@ export class ProgressSync {
   private readonly states = new Map<string, EpState>();
   private readonly throttleMs: number;
   private readonly onError: NonNullable<ProgressSyncOptions['onError']>;
+  /** Syncs/pulls em andamento (o `resume()` espera por eles, com limite). */
+  private readonly pulling = new Set<Promise<unknown>>();
+  private readonly pullListeners = new Set<(changed: ProgressDTO[]) => void>();
+  private lastVisibleSyncAt = -Infinity;
 
   constructor(
     private readonly store: ProgressStore,
@@ -369,17 +377,61 @@ export class ProgressSync {
 
   /** drain e depois pull (o que o evento `online` dispara; o app também pode chamar ao abrir). */
   async sync(): Promise<void> {
-    await this.drain();
-    await this.pull();
+    await this.track(async () => {
+      await this.drain();
+      await this.pullInner();
+    });
   }
 
-  /** Mescla GET /api/progress (regras no comentário da classe). Falha de rede não lança. */
-  async pull(): Promise<void> {
+  /** Registra uma operação de rede de "ida e volta" para o `resume()` poder esperar por ela. */
+  private track<T>(fn: () => Promise<T>): Promise<T> {
+    const p = fn();
+    const done = p.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.pulling.add(done);
+    void done.then(() => this.pulling.delete(done));
+    return p;
+  }
+
+  /** Espera (no máx. `ms`) o sync/pull em andamento; sem nenhum, resolve já. Nunca lança. */
+  async waitForPull(ms: number = RESUME_WAIT_MS): Promise<void> {
+    if (this.pulling.size === 0) return;
+    const all = Promise.all([...this.pulling]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((r) => {
+      timer = setTimeout(r, ms);
+    });
+    await Promise.race([all, timeout]);
+    if (timer !== undefined) clearTimeout(timer);
+  }
+
+  /** Há sync/pull em andamento agora. */
+  isPulling(): boolean {
+    return this.pulling.size > 0;
+  }
+
+  /** Avisa (depois de cada pull) quais linhas o servidor trocou por inteiro. Devolve o cancelamento. */
+  onPulled(fn: (changed: ProgressDTO[]) => void): () => void {
+    this.pullListeners.add(fn);
+    return () => void this.pullListeners.delete(fn);
+  }
+
+  /**
+   * Mescla GET /api/progress (regras no comentário da classe). Falha de rede não lança.
+   * Devolve os ids cuja linha o servidor trocou (mais nova que a local ou sem cópia local).
+   */
+  pull(): Promise<string[]> {
+    return this.track(() => this.pullInner());
+  }
+
+  private async pullInner(): Promise<string[]> {
     let remote: ProgressDTO[];
     try {
       remote = await this.api.getAllProgress();
     } catch {
-      return;
+      return [];
     }
     await Promise.all(remote.map((r) => this.load(r.episodeId).catch(() => undefined)));
     const pendingActions = new Set<string>();
@@ -390,6 +442,7 @@ export class ProgressSync {
     }
     const resend: string[] = [];
     const clears: Promise<unknown>[] = [];
+    const changed: ProgressDTO[] = [];
     for (const r of remote) {
       const st = this.state(r.episodeId);
       st.known = Math.max(st.known, r.clientUpdatedAt);
@@ -403,8 +456,10 @@ export class ProgressSync {
       }
       if (!local) {
         st.row = { ...r };
+        changed.push(st.row);
       } else if (r.clientUpdatedAt > local.clientUpdatedAt) {
         st.row = { ...r };
+        changed.push(st.row);
         st.dirty = false;
         // só POSIÇÕES que o servidor supera; ações pendentes nunca são removidas aqui
         clears.push(this.store.clearQueuedPositions(st.id, local.clientUpdatedAt));
@@ -426,6 +481,16 @@ export class ProgressSync {
       resend.map((id) => this.serial(id, () => this.sendPending(id)).catch(() => undefined)),
     );
     await this.persisted(remote.map((r) => r.episodeId));
+    if (changed.length > 0) {
+      for (const fn of [...this.pullListeners]) {
+        try {
+          fn(changed);
+        } catch {
+          /* ouvinte do app nunca derruba a sync */
+        }
+      }
+    }
+    return changed.map((c) => c.episodeId);
   }
 
   /** Espera as gravações locais pendentes dos episódios (a API pública só resolve com o disco em dia). */
@@ -434,21 +499,35 @@ export class ProgressSync {
   }
 
   /**
-   * Posição para retomar: a mesma cópia local já mesclada com o servidor (o `pull` a mantém em dia).
-   * Não toca na rede (não bloqueia o player). Concluído recomeça do 0; sem progresso, 0.
+   * Posição para retomar: a cópia local já mesclada com o servidor. Se há sync/pull em andamento
+   * (abertura do app, volta ao primeiro plano), espera por ele até `RESUME_WAIT_MS` — só o ALVO do
+   * seek espera; o `audio.play()` do player já foi chamado dentro do gesto. Nunca lança.
+   * Episódio concluído devolve a posição gravada (a conclusão grava posição = duração, e o player
+   * recomeça do 0 quando a posição está a menos de 5 s do fim); sem progresso, 0.
    */
-  async resume(episodeId: string): Promise<number> {
+  async resume(episodeId: string, durationSeconds?: number | null): Promise<number> {
     try {
       await this.load(episodeId);
     } catch {
       /* usa o que houver em memória */
     }
+    try {
+      await this.waitForPull();
+    } catch {
+      /* segue com o local */
+    }
     const row = this.state(episodeId).row;
-    return row && !row.completed ? row.positionSeconds : 0;
+    if (!row) return 0;
+    // concluído e parado no fim (>= 95% da duração, como o servidor conclui): ouvir de novo = do começo
+    if (row.completed && durationSeconds && durationSeconds > 0 && row.positionSeconds >= 0.95 * durationSeconds) {
+      return 0;
+    }
+    return row.positionSeconds;
   }
 
-  markCompleted(episodeId: string): Promise<void> {
-    return this.intent(episodeId, 'complete');
+  /** `durationSeconds` (se conhecida) vira a posição local, como o servidor faz em /complete. */
+  markCompleted(episodeId: string, durationSeconds?: number | null): Promise<void> {
+    return this.intent(episodeId, 'complete', durationSeconds);
   }
 
   markUnheard(episodeId: string): Promise<void> {
@@ -456,7 +535,7 @@ export class ProgressSync {
   }
 
   /** Atualiza o local na hora, grava a intenção na fila durável e tenta enviá-la já. */
-  private async intent(episodeId: string, kind: QueueAction): Promise<void> {
+  private async intent(episodeId: string, kind: QueueAction, durationSeconds?: number | null): Promise<void> {
     try {
       const st = this.state(episodeId);
       await this.load(episodeId);
@@ -464,7 +543,12 @@ export class ProgressSync {
       const ts = this.stamp(st);
       const row: ProgressDTO = {
         episodeId,
-        positionSeconds: kind === 'reset' ? 0 : (prev?.positionSeconds ?? 0),
+        positionSeconds:
+          kind === 'reset'
+            ? 0
+            : durationSeconds != null && Number.isFinite(durationSeconds) && durationSeconds > 0
+              ? durationSeconds
+              : (prev?.positionSeconds ?? 0),
         completed: kind === 'complete',
         playCount: prev?.playCount ?? 0,
         clientUpdatedAt: ts,
@@ -490,15 +574,28 @@ export class ProgressSync {
     const doc = env ? env.document : typeof document !== 'undefined' ? document : undefined;
     const onOnline = () => void this.sync().catch(() => undefined);
     const onHide = () => void this.flush().catch(() => undefined);
+    // Voltou ao primeiro plano (o PWA ficou em memória enquanto outro aparelho avançou): drena e
+    // busca o progresso do servidor. No máx. 1 vez por VISIBLE_SYNC_MIN_MS.
+    const onShow = () => {
+      const t = this.now();
+      if (t - this.lastVisibleSyncAt < VISIBLE_SYNC_MIN_MS) return;
+      this.lastVisibleSyncAt = t;
+      void this.sync().catch(() => undefined);
+    };
     const onVisibility = () => {
       if (doc?.visibilityState === 'hidden') onHide();
+      else if (doc?.visibilityState === 'visible') onShow();
     };
     win?.addEventListener('online', onOnline);
     win?.addEventListener('pagehide', onHide);
+    win?.addEventListener('pageshow', onShow);
+    win?.addEventListener('focus', onShow);
     doc?.addEventListener('visibilitychange', onVisibility);
     return () => {
       win?.removeEventListener('online', onOnline);
       win?.removeEventListener('pagehide', onHide);
+      win?.removeEventListener('pageshow', onShow);
+      win?.removeEventListener('focus', onShow);
       doc?.removeEventListener('visibilitychange', onVisibility);
     };
   }

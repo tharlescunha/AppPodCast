@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { getEpisode, listEpisodes, listTopics, markHeard, markUnheard } from '../api';
+import { getEpisode, listEpisodes, listTopics } from '../api';
 import { CoverImage } from '../components/CoverImage';
 import { DownloadButton } from '../components/DownloadButton';
 import { statusLabel } from '../components/EpisodeRow';
@@ -11,6 +11,7 @@ import { TopBar } from '../components/TopBar';
 import { formatDuration, progressPercent } from '../format';
 import { useLoad } from '../hooks';
 import { getPlayerState, playEpisode, setPlayerList } from '../player/playerStore';
+import { progressSync } from '../sync/instance';
 
 const STATUS_TEXT = { unheard: 'Não ouvido', inprogress: 'Em andamento', heard: 'Ouvido' } as const;
 
@@ -19,23 +20,29 @@ export function Episode() {
   const ep = useLoad(() => getEpisode(id), [id]);
   const topics = useLoad(listTopics, []);
   const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState(false);
+  // Estado otimista da ação "ouvido/não ouvido" (vale offline: a fila do sync reenvia depois).
+  const [override, setOverride] = useState<'heard' | 'unheard' | null>(null);
 
   const e = ep.data;
+  const status = e ? (override ?? e.listenStatus) : undefined;
+
+  useEffect(() => setOverride(null), [id]);
+  // O servidor já confirmou o mesmo estado: a tela volta a seguir os dados dele.
+  useEffect(() => {
+    if (override && ep.data?.listenStatus === override) setOverride(null);
+  }, [ep.data, override]);
   const topic = e?.topicId ? topics.data?.find((t) => t.id === e.topicId) : undefined;
 
   async function toggleHeard() {
     if (!e || busy) return;
     setBusy(true);
-    setActionError(false);
-    try {
-      await (e.listenStatus === 'heard' ? markUnheard(e.id) : markHeard(e.id));
-      ep.reload();
-    } catch {
-      setActionError(true);
-    } finally {
-      setBusy(false);
-    }
+    const wasHeard = status === 'heard';
+    // Passa pelo sync (grava local na hora, fila durável, reenvio): nunca lança.
+    if (wasHeard) await progressSync.markUnheard(e.id);
+    else await progressSync.markCompleted(e.id, e.durationSeconds);
+    setOverride(wasHeard ? 'unheard' : 'heard');
+    setBusy(false);
+    ep.reload();
   }
 
   function play() {
@@ -92,24 +99,19 @@ export function Episode() {
               )}
               <span>{formatDuration(e.durationSeconds)}</span>
             </p>
-            <p className={e.listenStatus === 'heard' ? 'status-pill ok' : 'status-pill'}>
-              {e.listenStatus === 'heard' && <CheckIcon />}
-              {STATUS_TEXT[e.listenStatus]}
-              {e.listenStatus === 'inprogress' && statusLabel(e) ? ` · ${statusLabel(e)}` : ''}
+            <p className={status === 'heard' ? 'status-pill ok' : 'status-pill'}>
+              {status === 'heard' && <CheckIcon />}
+              {STATUS_TEXT[status ?? e.listenStatus]}
+              {status === 'inprogress' && statusLabel(e) ? ` · ${statusLabel(e)}` : ''}
             </p>
-            {e.listenStatus === 'inprogress' && <ProgressBar percent={pct} />}
+            {status === 'inprogress' && <ProgressBar percent={pct} />}
             <button type="button" className="btn btn-primary btn-lg" onClick={play}>
-              <PlayIcon /> {e.listenStatus === 'inprogress' ? 'Continuar' : 'Reproduzir'}
+              <PlayIcon /> {status === 'inprogress' ? 'Continuar' : 'Reproduzir'}
             </button>
             <DownloadButton ep={e} variant="full" />
             <button type="button" className="btn btn-lg" onClick={toggleHeard} disabled={busy}>
-              {e.listenStatus === 'heard' ? 'Marcar como não ouvido' : 'Marcar como ouvido'}
+              {status === 'heard' ? 'Marcar como não ouvido' : 'Marcar como ouvido'}
             </button>
-            {actionError && (
-              <p className="form-error" role="alert">
-                Não foi possível atualizar. Tente de novo.
-              </p>
-            )}
           </header>
 
           {e.description && (

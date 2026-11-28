@@ -11,6 +11,8 @@ export const SEEK_SECONDS = 15;
 export const PREV_RESTART_AFTER = 3;
 /** Posição salva a menos de tantos segundos do fim recomeça do zero. */
 const NEAR_END_SECONDS = 5;
+/** Um pull só move o áudio carregado (pausado) se a posição do servidor difere de mais que isto. */
+const PULL_SEEK_MIN_DIFF = 2;
 
 const RATE_KEY = 'appodcast.player.rate';
 const REPEAT_KEY = 'appodcast.player.repeat';
@@ -32,7 +34,8 @@ export interface AudioLike extends EventTarget {
   load?(): void;
 }
 
-export type PlayerSync = Pick<ProgressSync, 'record' | 'flush' | 'resume' | 'markCompleted'>;
+export type PlayerSync = Pick<ProgressSync, 'record' | 'flush' | 'resume' | 'markCompleted'> &
+  Partial<Pick<ProgressSync, 'onPulled' | 'waitForPull' | 'isPulling'>>;
 type Listenable = Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -125,6 +128,9 @@ export class Player {
   private userSeeked = false;
   private pendingSeek: number | null = null;
   private resumePromise: Promise<number> = Promise.resolve(0);
+  /** Incrementa a cada pedido/cancelamento de "tocar depois do pull em andamento". */
+  private playSeq = 0;
+  private waitingPlay = false;
 
   private rate = 1;
   private repeat: RepeatMode = 'off';
@@ -159,6 +165,9 @@ export class Player {
     if (savedRepeat === 'off' || savedRepeat === 'episode' || savedRepeat === 'topic') this.repeat = savedRepeat;
     this.audio.defaultPlaybackRate = this.rate;
     this.audio.playbackRate = this.rate;
+
+    // Um pull que traz posição mais nova de outro aparelho move o áudio carregado (só pausado).
+    opts.sync.onPulled?.((rows) => this.onPulled(rows));
 
     this.snap = this.buildState();
     this.attach(opts.env);
@@ -281,12 +290,77 @@ export class Player {
       this.retry();
       return;
     }
+    if (this.waitingPlay) {
+      // segundo toque enquanto esperava o pull: cancela o "tocar"
+      this.cancelWaitingPlay();
+      this.publish();
+      return;
+    }
     if (this.needsGesture || this.audio.paused) {
       if (this.audio.ended) this.audio.currentTime = 0;
-      this.startPlay();
+      // Episódio já carregado (app voltou do segundo plano) com sync em andamento: espera o pull
+      // (no máx. 2,5 s) para tocar da posição mais nova de outro aparelho. O elemento já foi
+      // liberado por um gesto antes; se o navegador recusar, cai em needsGesture (botão grande).
+      const wait = this.metaLoaded && this.sync.isPulling?.() ? this.sync.waitForPull?.() : undefined;
+      if (wait) {
+        const seq = ++this.playSeq;
+        const token = this.token;
+        this.waitingPlay = true;
+        this.buffering = true;
+        this.publish();
+        void wait.then(
+          () => this.afterPullWait(seq, token),
+          () => this.afterPullWait(seq, token),
+        );
+      } else {
+        this.startPlay();
+      }
     } else {
       this.audio.pause();
     }
+  }
+
+  private afterPullWait(seq: number, token: number): void {
+    if (seq !== this.playSeq || token !== this.token || !this.waitingPlay) return;
+    this.waitingPlay = false;
+    this.startPlay();
+  }
+
+  private cancelWaitingPlay(): void {
+    this.playSeq++;
+    if (this.waitingPlay) {
+      this.waitingPlay = false;
+      this.buffering = false;
+    }
+  }
+
+  /**
+   * Linhas que o servidor trocou num pull. Se é o episódio carregado, está PAUSADO, a retomada já
+   * foi aplicada e a posição difere de mais de 2 s, busca a posição do servidor. Nunca com o áudio
+   * tocando e nunca por cima de uma busca pendente do usuário.
+   */
+  private onPulled(rows: Array<{ episodeId: string; positionSeconds: number }>): void {
+    const ep = this.ep;
+    if (!ep) return;
+    const row = rows.find((r) => r.episodeId === ep.id);
+    if (!row || !this.audio.paused || this.pendingSeek !== null) return;
+    if (!this.metaLoaded) {
+      // metadados ainda não chegaram: só o alvo da retomada muda (o seek acontece no loadedmetadata)
+      if (!this.userSeeked) this.resumePromise = Promise.resolve(row.positionSeconds);
+      return;
+    }
+    if (!this.resumeReady) return;
+    const a = this.audio;
+    const d = a.duration;
+    let t = Math.max(0, row.positionSeconds);
+    if (Number.isFinite(d)) {
+      if (d - t <= NEAR_END_SECONDS) t = 0; // concluído em outro aparelho: do começo, como na retomada
+      t = Math.min(t, Math.max(0, d - 1));
+    }
+    if (Math.abs(t - a.currentTime) <= PULL_SEEK_MIN_DIFF) return;
+    a.currentTime = t;
+    this.pos = t;
+    this.publishTick();
   }
 
   /** Retoma a reprodução (ação `play` da Media Session). */
@@ -296,7 +370,9 @@ export class Player {
   }
 
   pause(): void {
+    this.cancelWaitingPlay();
     this.audio.pause();
+    this.publish();
   }
 
   seekBy(delta: number): void {
@@ -371,6 +447,7 @@ export class Player {
   }
 
   stop(): void {
+    this.cancelWaitingPlay();
     this.sleepTimer.cancel();
     this.audio.pause();
     this.flush();
@@ -424,6 +501,7 @@ export class Player {
   private load(ep: EpisodeDTO, autoplay: boolean): void {
     const a = this.audio;
     this.flush(); // posição do episódio anterior sai antes de trocar
+    this.cancelWaitingPlay();
     this.token++;
     this.ep = ep;
     this.pos = 0;
@@ -438,7 +516,7 @@ export class Player {
     a.defaultPlaybackRate = this.rate;
     a.src = this.urlFor(ep);
     a.playbackRate = this.rate; // um src novo volta o elemento ao padrão
-    this.resumePromise = this.sync.resume(ep.id).catch(() => 0);
+    this.resumePromise = this.sync.resume(ep.id, ep.durationSeconds).catch(() => 0);
     if (autoplay) this.startPlay();
     this.publish();
     this.publishTick();
@@ -556,7 +634,7 @@ export class Player {
   private readonly onEnded = (): void => {
     const ep = this.ep;
     if (!ep) return;
-    void this.sync.markCompleted(ep.id).catch(() => undefined);
+    void this.sync.markCompleted(ep.id, this.dur || null).catch(() => undefined);
     this.flush();
     if (this.sleepTimer.consumeEndOfEpisode()) {
       // "fim do episódio": não avança; deixa o próximo carregado e parado

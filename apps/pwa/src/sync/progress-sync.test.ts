@@ -317,7 +317,7 @@ describe('ProgressSync', () => {
     it('falha de rede no GET não lança', async () => {
       const { server, sync } = setup();
       server.control.offline = true;
-      await expect(sync.pull()).resolves.toBeUndefined();
+      await expect(sync.pull()).resolves.toEqual([]);
     });
   });
 
@@ -605,6 +605,226 @@ describe('ProgressSync', () => {
     });
   });
 
+  describe('retomada a quente entre aparelhos (C1)', () => {
+    function twoDevices() {
+      const server = createFakeServer(() => Date.now());
+      const mk = () =>
+        new ProgressSync(new ProgressStore({ dbName: `sync-db-${++n}` }), server.api, () => Date.now());
+      return { server, a: mk(), b: mk() };
+    }
+
+    function visibleEnv() {
+      const handlers = new Map<string, Set<() => void>>();
+      const target = (kind: string) => ({
+        addEventListener: (t: string, fn: () => void) => {
+          const k = `${kind}:${t}`;
+          if (!handlers.has(k)) handlers.set(k, new Set());
+          handlers.get(k)!.add(fn);
+        },
+        removeEventListener: () => undefined,
+      });
+      const doc = { ...target('document'), visibilityState: 'visible' as 'visible' | 'hidden' };
+      const fire = (k: string) => handlers.get(k)?.forEach((fn) => fn());
+      return { env: { window: target('window'), document: doc } as unknown as SyncEnv, doc, fire };
+    }
+
+    it('A pausa em 300, B avança para 900; A fica visível: o pull avisa, resume devolve 900 e o próximo record não regride o servidor', async () => {
+      const { server, a, b } = twoDevices();
+      const { env, doc, fire } = visibleEnv();
+      a.start(env);
+      const pulled: string[][] = [];
+      a.onPulled((rows) => pulled.push(rows.map((r) => `${r.episodeId}@${r.positionSeconds}`)));
+
+      a.record('e1', 300);
+      await a.flush(); // A pausa e o celular bloqueia (PWA fica em memória)
+      doc.visibilityState = 'hidden';
+      fire('document:visibilitychange');
+
+      vi.advanceTimersByTime(60_000);
+      b.record('e1', 900); // em B o usuário avança
+      await b.flush();
+      expect(server.rows.get('e1')!.positionSeconds).toBe(900);
+
+      vi.advanceTimersByTime(60_000);
+      doc.visibilityState = 'visible'; // volta ao A
+      fire('document:visibilitychange');
+      await until(() => pulled.length === 1);
+      expect(pulled[0]).toEqual(['e1@900']);
+      expect(await a.resume('e1')).toBe(900);
+
+      // o player (movido para 900) volta a gravar: o servidor nunca volta a 300/301
+      vi.advanceTimersByTime(1000);
+      a.record('e1', 905);
+      await a.flush();
+      expect(server.rows.get('e1')!.positionSeconds).toBe(905);
+      expect(server.puts.map((p) => p.positionSeconds)).toEqual([300, 900, 905]);
+    });
+
+    it('pull devolve os ids que o servidor trocou; local mais novo ou igual não aparece', async () => {
+      const { server, a } = twoDevices();
+      a.record('e1', 50);
+      await a.flush();
+      vi.advanceTimersByTime(1000);
+      server.seed({ episodeId: 'e2', positionSeconds: 70, clientUpdatedAt: Date.now() });
+      expect(await a.pull()).toEqual(['e2']); // e2 é novo aqui; e1 o servidor já tem igual
+      vi.advanceTimersByTime(1000);
+      await server.api.putProgress('e2', { positionSeconds: 99, clientUpdatedAt: Date.now() });
+      expect(await a.pull()).toEqual(['e2']);
+      expect(await a.pull()).toEqual([]);
+    });
+
+    it('visible/focus/pageshow disparam sync, no máximo 1 vez a cada 5 s', async () => {
+      const { server, sync } = setup();
+      const { env, doc, fire } = visibleEnv();
+      sync.start(env);
+      doc.visibilityState = 'visible';
+      fire('document:visibilitychange');
+      fire('window:focus');
+      fire('window:pageshow');
+      await until(() => server.control.getAllCalls === 1);
+      await sync.whenIdle();
+      expect(server.control.getAllCalls).toBe(1);
+
+      vi.advanceTimersByTime(5100);
+      fire('window:focus');
+      await until(() => server.control.getAllCalls === 2);
+      vi.advanceTimersByTime(5100);
+      fire('window:pageshow');
+      await until(() => server.control.getAllCalls === 3);
+      expect(server.control.getAllCalls).toBe(3);
+    });
+
+    it('resume espera o pull em andamento e usa a posição do servidor', async () => {
+      const { server, sync } = setup();
+      server.seed({ episodeId: 'e1', positionSeconds: 800, clientUpdatedAt: Date.now() });
+      let release!: () => void;
+      const gated = new Promise<void>((r) => (release = r));
+      server.control.gate = () => gated;
+      const syncing = sync.sync();
+      await until(() => server.control.gateHits === 1);
+      let got: number | null = null;
+      const resumed = sync.resume('e1').then((v) => (got = v));
+      await Promise.resolve();
+      await new Promise((r) => setImmediate(r));
+      expect(got).toBeNull(); // ainda esperando o pull
+      server.control.gate = null;
+      release();
+      await syncing;
+      await resumed;
+      expect(got).toBe(800);
+    });
+
+    it('resume desiste do pull travado depois de ~2,5 s e devolve o valor local', async () => {
+      const { server, sync } = setup();
+      sync.record('e1', 120);
+      await sync.whenIdle();
+      server.control.gate = () => new Promise<void>(() => undefined); // rede pendurada
+      void sync.sync();
+      await until(() => server.control.gateHits >= 1);
+      let got: number | null = null;
+      const resumed = sync.resume('e1').then((v) => (got = v));
+      await new Promise((r) => setImmediate(r));
+      expect(got).toBeNull();
+      vi.advanceTimersByTime(2400);
+      await new Promise((r) => setImmediate(r));
+      expect(got).toBeNull();
+      vi.advanceTimersByTime(200);
+      await resumed;
+      expect(got).toBe(120);
+    });
+
+    it('sem pull em andamento resume não espera nada (nenhum timer)', async () => {
+      const { sync } = setup();
+      sync.record('e1', 33);
+      const spy = vi.spyOn(globalThis, 'setTimeout');
+      const before = spy.mock.calls.length;
+      expect(await sync.resume('e1')).toBe(33);
+      expect(spy.mock.calls.length).toBe(before);
+      spy.mockRestore();
+    });
+  });
+
+  describe('ouvido de novo / não ouvido (C2)', () => {
+    it('episódio concluído que terminou no fim recomeça do 0; relido até 400 retoma em 400', async () => {
+      const { server, sync } = setup();
+      server.seed({ episodeId: 'e1', positionSeconds: 1000, completed: true, playCount: 1, clientUpdatedAt: Date.now() - 5000 });
+      await sync.pull();
+      expect(await sync.resume('e1', 1000)).toBe(0); // parado no fim: do começo
+      vi.advanceTimersByTime(1000);
+      sync.record('e1', 400); // relendo
+      await sync.flush();
+      expect(server.rows.get('e1')!.completed).toBe(true); // o servidor mantém "ouvido"
+      expect(await sync.resume('e1', 1000)).toBe(400);
+      // fechar/abrir: outra instância lê do disco/servidor
+    });
+
+    it('marcar não ouvido -> ouvir até 400 -> reabrir: retoma em 400 e o servidor mostra em andamento', async () => {
+      const { server, sync } = setup();
+      server.seed({ episodeId: 'e1', positionSeconds: 1000, completed: true, playCount: 1, clientUpdatedAt: Date.now() - 5000 });
+      await sync.pull();
+      vi.advanceTimersByTime(1000);
+      await sync.markUnheard('e1');
+      expect(server.rows.get('e1')!.completed).toBe(false);
+      vi.advanceTimersByTime(1000);
+      sync.record('e1', 400);
+      await sync.flush();
+      expect(server.rows.get('e1')!.completed).toBe(false);
+      expect(await sync.resume('e1', 1000)).toBe(400);
+      await sync.pull();
+      expect(await sync.resume('e1', 1000)).toBe(400);
+    });
+
+    it('marcar ouvido offline com duração: local fica concluído na duração, enfileira e reconcilia no drain', async () => {
+      const { server, sync, store } = setup();
+      sync.record('e1', 100);
+      await sync.flush();
+      vi.advanceTimersByTime(1000);
+      server.control.offline = true;
+      await sync.markCompleted('e1', 1000);
+      const local = (await store.get('e1'))!;
+      expect(local.completed).toBe(true);
+      expect(local.positionSeconds).toBe(1000);
+      expect(await sync.resume('e1', 1000)).toBe(0);
+      expect((await store.listQueue())[0]!.action?.kind).toBe('complete');
+      server.control.offline = false;
+      await sync.drain();
+      expect(server.rows.get('e1')!.completed).toBe(true);
+      expect(await store.listQueue()).toEqual([]);
+    });
+
+    it('marcar não ouvido offline: local zera na hora, resume dá 0 e o reset sobe depois', async () => {
+      const { server, sync, store } = setup();
+      server.seed({ episodeId: 'e1', positionSeconds: 1000, completed: true, playCount: 1, clientUpdatedAt: Date.now() - 5000 });
+      await sync.pull();
+      server.control.offline = true;
+      await sync.markUnheard('e1');
+      const local = (await store.get('e1'))!;
+      expect(local.completed).toBe(false);
+      expect(await sync.resume('e1', 1000)).toBe(0);
+      server.control.offline = false;
+      await sync.drain();
+      expect(server.resets).toEqual(['e1']);
+      expect(server.rows.get('e1')!.completed).toBe(false);
+    });
+
+    it('reset vindo de outro aparelho limpa o concluído local (pull) e reler até o fim conclui de novo', async () => {
+      const { server, sync, store } = setup();
+      server.seed({ episodeId: 'e1', positionSeconds: 1000, completed: true, playCount: 1, clientUpdatedAt: Date.now() - 5000 });
+      await sync.pull();
+      vi.advanceTimersByTime(1000);
+      await server.api.reset('e1');
+      await sync.pull();
+      expect((await store.get('e1'))!.completed).toBe(false);
+      vi.advanceTimersByTime(1000);
+      sync.record('e1', 990); // >= 95%: o servidor conclui
+      await sync.flush();
+      expect(server.rows.get('e1')!.completed).toBe(false); // fake: conclui pelo endpoint complete
+      await sync.markCompleted('e1', 1000);
+      expect((await store.get('e1'))!.completed).toBe(true);
+      expect(server.rows.get('e1')!.completed).toBe(true);
+    });
+  });
+
   describe('start()', () => {
     function fakeEnv() {
       const handlers = new Map<string, Set<() => void>>();
@@ -640,7 +860,7 @@ describe('ProgressSync', () => {
       stop();
     });
 
-    it('visibilitychange hidden e pagehide fazem flush; visible não', async () => {
+    it('visibilitychange hidden e pagehide fazem flush; visible faz sync (pull), não flush', async () => {
       const { server, sync } = setup();
       const { env, doc, fire } = fakeEnv();
       sync.start(env);
@@ -651,13 +871,15 @@ describe('ProgressSync', () => {
 
       doc.visibilityState = 'visible';
       fire('document:visibilitychange');
+      await until(() => server.control.getAllCalls === 1);
       await sync.whenIdle();
-      expect(server.puts).toHaveLength(1);
+      // o pull encontra o local (2) mais novo que o servidor e o reenvia: nada se perde
+      expect(server.puts).toHaveLength(2);
 
       doc.visibilityState = 'hidden';
       fire('document:visibilitychange');
       await sync.whenIdle();
-      expect(server.puts).toHaveLength(2);
+      expect(server.puts).toHaveLength(2); // nada pendente
 
       sync.record('e1', 3);
       fire('window:pagehide');
@@ -670,7 +892,7 @@ describe('ProgressSync', () => {
       const { sync } = setup();
       const { env, fire, handlers } = fakeEnv();
       const stop = sync.start(env);
-      expect([...handlers.values()].reduce((a, s) => a + s.size, 0)).toBe(3);
+      expect([...handlers.values()].reduce((a, s) => a + s.size, 0)).toBe(5);
       stop();
       expect([...handlers.values()].reduce((a, s) => a + s.size, 0)).toBe(0);
       expect(() => fire('window:online')).not.toThrow();
