@@ -84,7 +84,7 @@ class FakeSync {
     return () => undefined;
   }
   /** simula um pull que trouxe estas linhas */
-  pulled(rows: Array<{ episodeId: string; positionSeconds: number }>): void {
+  pulled(rows: Array<{ episodeId: string; positionSeconds: number; completed?: boolean }>): void {
     this.pullListeners.forEach((l) => l(rows as ProgressDTO[]));
   }
   pulling: Promise<void> | null = null;
@@ -319,6 +319,28 @@ describe('Player: pull de outro aparelho (C1)', () => {
     c.sync.pulled([{ episodeId: 'a', positionSeconds: 400 }]);
     await loaded(c);
     expect(c.audio.currentTime).toBe(400);
+  });
+
+  it('N5: antes dos metadados, concluído em outro aparelho a >= 95% volta ao zero (não a 96%)', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 100);
+    c.player.play(q(['a']));
+    c.audio.pause();
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 580, completed: true }]); // ep(): 600 s
+    await loaded(c);
+    expect(c.audio.currentTime).toBe(0);
+  });
+
+  it('N5: carregado e pausado, concluído em outro aparelho a >= 95% vai a 0; não concluído a 96% vai a 96%', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 100);
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.pause();
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 580, completed: false }]);
+    expect(c.audio.currentTime).toBe(580);
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 590, completed: true }]);
+    expect(c.audio.currentTime).toBe(0);
   });
 
   it('toggle com o episódio carregado e pull em andamento espera o pull e toca da posição nova', async () => {

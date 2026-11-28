@@ -1,6 +1,6 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { audioUrl, notifyUnauthorized } from '../api';
-import type { ProgressSync } from '../sync/progress-sync';
+import { resumePosition, type ProgressSync } from '../sync/progress-sync';
 import { PlayQueue, type RepeatMode } from './queue';
 import { createSleepTimer, type SleepTimer } from './sleep-timer';
 
@@ -339,20 +339,20 @@ export class Player {
    * foi aplicada e a posição difere de mais de 2 s, busca a posição do servidor. Nunca com o áudio
    * tocando e nunca por cima de uma busca pendente do usuário.
    */
-  private onPulled(rows: Array<{ episodeId: string; positionSeconds: number }>): void {
+  private onPulled(rows: Array<{ episodeId: string; positionSeconds: number; completed?: boolean }>): void {
     const ep = this.ep;
     if (!ep) return;
     const row = rows.find((r) => r.episodeId === ep.id);
     if (!row || !this.audio.paused || this.pendingSeek !== null) return;
     if (!this.metaLoaded) {
       // metadados ainda não chegaram: só o alvo da retomada muda (o seek acontece no loadedmetadata)
-      if (!this.userSeeked) this.resumePromise = Promise.resolve(row.positionSeconds);
+      if (!this.userSeeked) this.resumePromise = Promise.resolve(resumePosition(row, this.dur));
       return;
     }
     if (!this.resumeReady) return;
     const a = this.audio;
     const d = a.duration;
-    let t = Math.max(0, row.positionSeconds);
+    let t = Math.max(0, resumePosition(row, Number.isFinite(d) ? d : this.dur));
     if (Number.isFinite(d)) {
       if (d - t <= NEAR_END_SECONDS) t = 0; // concluído em outro aparelho: do começo, como na retomada
       t = Math.min(t, Math.max(0, d - 1));

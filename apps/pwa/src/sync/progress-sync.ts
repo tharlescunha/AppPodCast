@@ -55,6 +55,21 @@ function isPermanent(err: unknown): boolean {
   return s === 404 || s === 422;
 }
 
+/**
+ * Posição de retomada de uma linha: a gravada; concluída e parada em >= 95% de uma duração
+ * conhecida volta ao 0 (ouvir de novo começa do início). Usada por `resume()` e pelo player.
+ */
+export function resumePosition(
+  row: { positionSeconds: number; completed?: boolean } | null | undefined,
+  durationSeconds?: number | null,
+): number {
+  if (!row) return 0;
+  if (row.completed && durationSeconds && durationSeconds > 0 && row.positionSeconds >= 0.95 * durationSeconds) {
+    return 0;
+  }
+  return row.positionSeconds;
+}
+
 /** Máximo que um carimbo novo pode passar do último carimbo do servidor (relógio adiantado). */
 export const MAX_AHEAD_MS = 60_000;
 /** Quanto `resume()` espera por um pull em andamento antes de usar o que já tem. */
@@ -326,6 +341,7 @@ export class ProgressSync {
       // escrita recusada: o servidor tem linha mais nova (outro aparelho/reset) e vence por inteiro
       st.row = { ...resp };
       if (local) void this.store.clearQueuedPositions(st.id, local.clientUpdatedAt).catch(() => undefined);
+      this.notifyPulled([st.row]); // o player pausado em outra posição precisa ir para a do servidor
     } else {
       // nossa escrita aceita (carimbo igual, ou MENOR porque o servidor limitou um carimbo futuro:
       // mesma posição): adota o carimbo do servidor, rebaixando o nosso. completed pegajoso.
@@ -340,6 +356,7 @@ export class ProgressSync {
     const local = st.row;
     if (!local || local.clientUpdatedAt <= intent.clientUpdatedAt) {
       st.row = { ...resp }; // autoritativo (reset => completed=false, posição 0)
+      if (resp.positionSeconds !== intent.positionSeconds) this.notifyPulled([st.row]);
     } else {
       st.row = { ...local, playCount: Math.max(local.playCount, resp.playCount) };
     }
@@ -481,16 +498,20 @@ export class ProgressSync {
       resend.map((id) => this.serial(id, () => this.sendPending(id)).catch(() => undefined)),
     );
     await this.persisted(remote.map((r) => r.episodeId));
-    if (changed.length > 0) {
-      for (const fn of [...this.pullListeners]) {
-        try {
-          fn(changed);
-        } catch {
-          /* ouvinte do app nunca derruba a sync */
-        }
+    this.notifyPulled(changed);
+    return changed.map((c) => c.episodeId);
+  }
+
+  /** Avisa os ouvintes que o servidor trocou estas linhas (pull, PUT rejeitado, ação com outra posição). */
+  private notifyPulled(rows: ProgressDTO[]): void {
+    if (rows.length === 0) return;
+    for (const fn of [...this.pullListeners]) {
+      try {
+        fn(rows.map((r) => ({ ...r })));
+      } catch {
+        /* ouvinte do app nunca derruba a sync */
       }
     }
-    return changed.map((c) => c.episodeId);
   }
 
   /** Espera as gravações locais pendentes dos episódios (a API pública só resolve com o disco em dia). */
@@ -516,13 +537,7 @@ export class ProgressSync {
     } catch {
       /* segue com o local */
     }
-    const row = this.state(episodeId).row;
-    if (!row) return 0;
-    // concluído e parado no fim (>= 95% da duração, como o servidor conclui): ouvir de novo = do começo
-    if (row.completed && durationSeconds && durationSeconds > 0 && row.positionSeconds >= 0.95 * durationSeconds) {
-      return 0;
-    }
-    return row.positionSeconds;
+    return resumePosition(this.state(episodeId).row, durationSeconds);
   }
 
   /** `durationSeconds` (se conhecida) vira a posição local, como o servidor faz em /complete. */

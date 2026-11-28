@@ -744,6 +744,38 @@ describe('ProgressSync', () => {
     });
   });
 
+  describe('N1: resposta de PUT rejeitado avisa os ouvintes', () => {
+    it('drain com posição velha rejeitada: onPulled recebe a linha do servidor (e o pull seguinte não acrescenta nada)', async () => {
+      const server = createFakeServer(() => Date.now());
+      const mk = () => new ProgressSync(new ProgressStore({ dbName: `sync-db-${++n}` }), server.api, () => Date.now());
+      const a = mk();
+      const b = mk();
+      const seen: string[] = [];
+      a.onPulled((rows) => seen.push(...rows.map((r) => `${r.episodeId}@${r.positionSeconds}`)));
+      server.control.offline = true;
+      a.record('e1', 300);
+      await a.flush(); // fica na fila
+      vi.advanceTimersByTime(60_000);
+      server.control.offline = false;
+      b.record('e1', 900);
+      await b.flush();
+      await a.drain();
+      expect(seen).toEqual(['e1@900']);
+      expect(await a.resume('e1')).toBe(900);
+      expect(await a.pull()).toEqual([]);
+      expect(seen).toEqual(['e1@900']);
+    });
+
+    it('PUT aceito normal não notifica', async () => {
+      const { sync } = setup();
+      const seen: unknown[] = [];
+      sync.onPulled((r) => seen.push(r));
+      sync.record('e1', 10);
+      await sync.flush();
+      expect(seen).toEqual([]);
+    });
+  });
+
   describe('ouvido de novo / não ouvido (C2)', () => {
     it('episódio concluído que terminou no fim recomeça do 0; relido até 400 retoma em 400', async () => {
       const { server, sync } = setup();
