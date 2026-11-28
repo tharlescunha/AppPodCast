@@ -29,6 +29,7 @@ export function episodeFor(id: string, title: string, ext: string): EpisodeDTO {
 export function createFakeServer(opts: FakeOptions = {}) {
   const partSize = opts.partSize ?? 4;
   const calls: Call[] = [];
+  const episodes = new Map<string, EpisodeDTO>();
   const uploads = new Map<string, { filename: string; size: number; parts: Map<number, Uint8Array> }>();
   const failures = Object.fromEntries(Object.entries(opts.failures ?? {}).map(([k, v]) => [k, [...v]]));
   let seq = 0;
@@ -53,11 +54,23 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const signal = init.signal as AbortSignal | undefined;
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-    const key = `${method} ${path.replace(/\/api\/uploads\/[^/]+/, '/api/uploads/:id')}`;
+    const key = `${method} ${path
+      .replace(/\/api\/uploads\/[^/]+/, '/api/uploads/:id')
+      .replace(/\/api\/episodes\/[^/]+/, '/api/episodes/:id')}`;
     const forced = failures[key]?.shift();
     if (forced === 'network') throw new TypeError('fetch failed');
     if (forced === 'lost-504' || forced === 'lost-network') lost = forced; // executa e perde a resposta
     else if (forced !== undefined) return json(forced, { error: 'forced', message: `forçado ${forced}` });
+
+    const ep = path.match(/^\/api\/episodes\/([^/]+)$/);
+    if (method === 'PATCH' && ep) {
+      const cur = episodes.get(ep[1]!);
+      if (!cur) return json(404, { error: 'not_found' });
+      // como a API real: o tema pode mudar em qualquer estado (inclusive 'processing')
+      const next = { ...cur, ...(call.json as object) } as EpisodeDTO;
+      episodes.set(ep[1]!, next);
+      return json(200, next);
+    }
 
     if (method === 'POST' && path === '/api/uploads') {
       const { filename, size } = call.json as { filename: string; size: number };
@@ -113,7 +126,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
         lost = null;
         return json(504, { error: 'gateway_timeout' });
       }
-      return json(200, episodeFor(`ep-${m[1]}`, title, ext));
+      const dto = episodeFor(`ep-${m[1]}`, title, ext);
+      episodes.set(dto.id, dto);
+      return json(200, dto);
     }
     return json(404, { error: 'not_found' });
   }
@@ -125,6 +140,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
     fetch: fetchFake,
     calls,
     uploads,
+    episodes,
+    patches: () => calls.filter((c) => c.method === 'PATCH'),
     release() {
       gateOpen = true;
       const w = waiting;

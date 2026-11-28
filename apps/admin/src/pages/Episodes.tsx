@@ -1,17 +1,25 @@
-import type { EpisodeDTO, EpisodeState, ListenStatus, TopicDTO } from '@appodcast/shared';
+import type { EpisodeDTO, EpisodeState, ListenStatus } from '@appodcast/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ApiError, deleteEpisode, listEpisodes, listTopics, retryEpisode, updateEpisode } from '../api';
+import { ApiError, deleteEpisode, listEpisodes, retryEpisode, updateEpisode } from '../api';
+import { bulkMoveToTopic } from '../bulk';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CoverImage } from '../components/CoverImage';
 import { StatusBadge } from '../components/StatusBadge';
+import { TopicSelect } from '../components/TopicSelect';
 import { formatBytes, formatDuration } from '../format';
+import { sortTopics } from '../topics';
+import { useTopics } from '../useTopics';
 
 const POLL_MS = 4000;
 
 export function Episodes() {
   const [items, setItems] = useState<EpisodeDTO[] | null>(null);
-  const [topics, setTopics] = useState<TopicDTO[]>([]);
+  const { topics, loading: topicsLoading, error: topicsError, reload: reloadTopics, add: addTopic } = useTopics();
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [target, setTarget] = useState<string | null>(null);
+  const [progress, setProgress] = useState<[number, number] | null>(null);
+  const [summary, setSummary] = useState<{ ok: number; failed: { id: string; title: string; message: string }[] } | null>(null);
   const [q, setQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [topicId, setTopicId] = useState('');
@@ -27,10 +35,6 @@ export function Episodes() {
     const t = setTimeout(() => setDebouncedQ(q), 300);
     return () => clearTimeout(t);
   }, [q]);
-
-  useEffect(() => {
-    listTopics().then(setTopics).catch(() => undefined);
-  }, []);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
@@ -64,6 +68,39 @@ export function Episodes() {
 
   const topicName = useMemo(() => new Map(topics.map((t) => [t.id, t.name])), [topics]);
   const shown = useMemo(() => (items ?? []).filter((e) => !state || e.state === state), [items, state]);
+
+  // some da seleção o que saiu da lista (filtro mudou, excluído)
+  const shownIds = useMemo(() => new Set(shown.map((e) => e.id)), [shown]);
+  const selectedShown = useMemo(() => [...selected].filter((id) => shownIds.has(id)), [selected, shownIds]);
+  const allSelected = shown.length > 0 && selectedShown.length === shown.length;
+
+  function toggleOne(id: string) {
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+  function toggleAll() {
+    setSelected(allSelected ? new Set() : new Set(shown.map((e) => e.id)));
+  }
+
+  async function move() {
+    const ids = selectedShown;
+    if (ids.length === 0 || progress) return;
+    setSummary(null);
+    const titles = new Map((items ?? []).map((e) => [e.id, e.title]));
+    const r = await bulkMoveToTopic(ids, target, { updateEpisode }, (d, t) => setProgress([d, t]));
+    setProgress(null);
+    const byId = new Map(r.updated.map((e) => [e.id, e]));
+    setItems((cur) => cur?.map((x) => byId.get(x.id) ?? x) ?? cur);
+    void load(); // com filtro por tema, quem saiu dele deixa a lista
+    setSelected((cur) => new Set([...cur].filter((id) => !r.ok.includes(id))));
+    setSummary({
+      ok: r.ok.length,
+      failed: r.failed.map((f) => ({ ...f, title: titles.get(f.id) ?? f.id })),
+    });
+  }
 
   function replace(e: EpisodeDTO) {
     setItems((cur) => cur?.map((x) => (x.id === e.id ? e : x)) ?? cur);
@@ -124,7 +161,7 @@ export function Episodes() {
         <select aria-label="Filtrar por tema" value={topicId} onChange={(e) => setTopicId(e.target.value)}>
           <option value="">Todos os temas</option>
           <option value="none">Sem tema</option>
-          {topics.map((t) => (
+          {sortTopics(topics).map((t) => (
             <option key={t.id} value={t.id}>{t.name}</option>
           ))}
         </select>
@@ -146,6 +183,22 @@ export function Episodes() {
 
       {error && <p className="form-error" role="alert">{error}</p>}
 
+      {summary && (
+        <div className="card bulk-summary" role="status">
+          <strong>
+            {summary.ok} {summary.ok === 1 ? 'movido' : 'movidos'}
+            {summary.failed.length > 0 && `, ${summary.failed.length} ${summary.failed.length === 1 ? 'falhou' : 'falharam'}`}
+          </strong>
+          {summary.failed.length > 0 && (
+            <ul>
+              {summary.failed.map((f) => (
+                <li key={f.id} className="wrap">{f.title}: {f.message}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {items === null ? (
         <p className="muted">Carregando…</p>
       ) : shown.length === 0 ? (
@@ -159,6 +212,16 @@ export function Episodes() {
           <table className="table">
             <thead>
               <tr>
+                <th className="check-cell">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={toggleAll}
+                      aria-label="Selecionar todos (filtro atual)"
+                    />
+                  </label>
+                </th>
                 <th>Episódio</th>
                 <th>Tema</th>
                 <th className="num">Duração</th>
@@ -173,6 +236,16 @@ export function Episodes() {
                 const canToggle = e.state === 'draft' || e.state === 'published';
                 return (
                   <tr key={e.id}>
+                    <td className="check-cell">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={selected.has(e.id)}
+                          onChange={() => toggleOne(e.id)}
+                          aria-label={`Selecionar ${e.title}`}
+                        />
+                      </label>
+                    </td>
                     <td>
                       <div className="title-cell">
                         <CoverImage url={e.coverUrl} name={e.title} size={40} />
@@ -210,6 +283,32 @@ export function Episodes() {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {selectedShown.length > 0 && (
+        <div className="card bulk-bar" role="region" aria-label="Mover episódios selecionados">
+          <span className="bulk-count">
+            {selectedShown.length} {selectedShown.length === 1 ? 'selecionado' : 'selecionados'}
+          </span>
+          <TopicSelect
+            label="Mover para o tema"
+            hideLabel
+            value={target}
+            onChange={setTarget}
+            topics={topics}
+            onTopicCreated={addTopic}
+            loading={topicsLoading}
+            loadError={topicsError}
+            onRetry={reloadTopics}
+            disabled={progress !== null}
+          />
+          <button className="btn btn-primary" disabled={progress !== null} onClick={() => void move()}>
+            {progress ? `Movendo ${Math.min(progress[0] + 1, progress[1])} de ${progress[1]}…` : 'Mover'}
+          </button>
+          <button className="btn btn-ghost" disabled={progress !== null} onClick={() => setSelected(new Set())}>
+            Limpar seleção
+          </button>
         </div>
       )}
 

@@ -1,10 +1,19 @@
 import type { EpisodeDTO } from '@appodcast/shared';
+import type { EpisodePatch } from '../api';
 import {
   isAbortError,
   uploadFile,
   type UploadDeps,
   type UploadSession,
 } from './uploader';
+
+export interface QueueDeps extends UploadDeps {
+  /** PATCH do episódio (tema). Padrão: usa `fetch` da própria fila. */
+  updateEpisode?: (id: string, patch: EpisodePatch) => Promise<EpisodeDTO>;
+}
+
+export const TOPIC_WARNING =
+  "Enviado, mas não foi possível definir o tema. Toque em 'Aplicar tema' para tentar de novo.";
 
 export type QueueStatus = 'waiting' | 'uploading' | 'done' | 'error' | 'canceled';
 
@@ -18,6 +27,10 @@ export interface QueueItem {
   error?: string;
   /** O envio pode ter sido concluído no servidor: oferecer 'Ver episódios' / 'Reenviar mesmo assim'. */
   unconfirmed?: boolean;
+  /** Tema escolhido NO MOMENTO de adicionar (null/undefined = sem tema). */
+  topicId?: string | null;
+  /** O envio deu certo, mas o PATCH do tema falhou: oferecer 'Aplicar tema'. */
+  topicWarning?: string;
 }
 
 interface Entry {
@@ -38,7 +51,7 @@ export class UploadQueue {
   private running = false;
   private seq = 0;
 
-  constructor(private deps: UploadDeps) {}
+  constructor(private deps: QueueDeps) {}
 
   getItems = (): QueueItem[] => this.snapshot;
 
@@ -49,12 +62,13 @@ export class UploadQueue {
     };
   };
 
-  add(files: File[]): void {
+  add(files: File[], opts: { topicId?: string | null } = {}): void {
+    const topicId = opts.topicId ?? null;
     for (const file of files) {
       const id = `u${++this.seq}`;
       this.entries.push({
         file,
-        item: { id, name: file.name, size: file.size, status: 'waiting', sentBytes: 0 },
+        item: { id, name: file.name, size: file.size, status: 'waiting', sentBytes: 0, topicId },
       });
     }
     this.emit();
@@ -76,7 +90,14 @@ export class UploadQueue {
   }
 
   private requeue(e: Entry): void {
-    e.item = { id: e.item.id, name: e.item.name, size: e.item.size, status: 'waiting', sentBytes: 0 };
+    e.item = {
+      id: e.item.id,
+      name: e.item.name,
+      size: e.item.size,
+      status: 'waiting',
+      sentBytes: 0,
+      topicId: e.item.topicId,
+    };
     this.emit();
     void this.pump();
   }
@@ -122,6 +143,40 @@ export class UploadQueue {
     if (this.entries.includes(e)) this.emit();
   }
 
+  private patchEpisode(id: string, patch: EpisodePatch): Promise<EpisodeDTO> {
+    if (this.deps.updateEpisode) return this.deps.updateEpisode(id, patch);
+    return this.deps.fetch(`/api/episodes/${id}`, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }).then((res) => {
+      if (!res.ok) throw new Error(`Erro ${res.status}`);
+      return res.json() as Promise<EpisodeDTO>;
+    });
+  }
+
+  private async assignTopic(
+    episode: EpisodeDTO,
+    topicId: string | null | undefined,
+  ): Promise<{ episode: EpisodeDTO; topicWarning?: string }> {
+    if (!topicId) return { episode };
+    try {
+      return { episode: await this.patchEpisode(episode.id, { topicId }) };
+    } catch {
+      return { episode, topicWarning: TOPIC_WARNING };
+    }
+  }
+
+  /** Reaplica o tema de um item concluído cujo PATCH falhou. */
+  async applyTopic(id: string): Promise<void> {
+    const e = this.find(id);
+    if (!e || e.item.status !== 'done' || !e.item.episode || !e.item.topicWarning) return;
+    const episode = e.item.episode;
+    const r = await this.assignTopic(episode, e.item.topicId);
+    this.patch(e, { episode: r.episode, topicWarning: r.topicWarning });
+  }
+
   private async pump(): Promise<void> {
     if (this.running) return;
     this.running = true;
@@ -150,7 +205,9 @@ export class UploadQueue {
         onProgress: (sent) => this.patch(e, { sentBytes: sent }),
       });
       e.session = undefined;
-      this.patch(e, { status: 'done', sentBytes: e.item.size, episode });
+      // Um PATCH só; se falhar o envio continua valendo (aviso + 'Aplicar tema').
+      const withTopic = await this.assignTopic(episode, e.item.topicId);
+      this.patch(e, { status: 'done', sentBytes: e.item.size, ...withTopic });
     } catch (err) {
       if (isAbortError(err)) {
         e.session = undefined; // o upload foi apagado no servidor

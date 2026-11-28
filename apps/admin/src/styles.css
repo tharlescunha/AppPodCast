@@ -173,6 +173,25 @@ textarea { resize: vertical; line-height: 1.5; }
 .order-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
 .order-n { width: 22px; text-align: right; font-variant-numeric: tabular-nums; }
 
+/* tema (envio e lote) */
+.topic-select { display: grid; gap: 6px; }
+.topic-select-label { font-size: 13px; font-weight: 500; color: var(--muted); }
+.topic-select select, .topic-select-new input, .bulk-bar select { min-height: 44px; }
+.topic-select-new { display: grid; gap: 6px; }
+.topic-select-new .row { flex-wrap: nowrap; }
+.topic-select-new .btn, .bulk-bar .btn { min-height: 44px; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.upload-topic { max-width: 460px; margin-bottom: 16px; }
+.chip { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 9px; border-radius: 999px; font-size: 12px; color: var(--muted); border: 1px solid var(--line); background: var(--surface-2); }
+.check-cell { width: 44px; padding-right: 0 !important; }
+.check-cell input[type='checkbox'], .bulk-all input[type='checkbox'] { width: 20px; height: 20px; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.check-cell label { display: grid; place-items: center; min-width: 44px; min-height: 44px; margin: -10px 0 -10px -12px; cursor: pointer; }
+.bulk-bar { position: sticky; bottom: 12px; z-index: 5; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; padding: 12px 16px; margin-top: 16px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
+.bulk-bar .topic-select { flex: 1 1 260px; max-width: 420px; }
+.bulk-count { font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+.bulk-summary { padding: 12px 16px; margin-bottom: 14px; display: grid; gap: 6px; }
+.bulk-summary ul { margin: 0; padding-left: 18px; color: var(--danger); font-size: 13px; }
+
 /* login */
 .login-wrap { min-height: 100%; display: grid; place-items: center; padding: 24px; }
 .login-card { width: 100%; max-width: 380px; padding: 32px; display: grid; gap: 18px; }

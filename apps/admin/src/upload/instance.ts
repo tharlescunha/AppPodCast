@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from 'react';
+import { updateEpisode } from '../api';
 import { UploadQueue, type QueueItem } from './queue';
 
 /**
  * Fila única do painel. Vive no módulo (fora dos componentes), então trocar de página
  * não perde a fila nem interrompe o envio em andamento.
  */
-export const uploadQueue = new UploadQueue({ fetch: (...args) => fetch(...args) });
+export const uploadQueue = new UploadQueue({ fetch: (...args) => fetch(...args), updateEpisode });
 
 const isActive = (items: QueueItem[]) =>
   items.some((i) => i.status === 'uploading' || i.status === 'waiting');

@@ -173,4 +173,106 @@ describe('UploadQueue', () => {
     expect(items[0]!.unconfirmed).toBe(true);
     expect(srv.count('POST', '/api/uploads')).toBe(1);
   });
+
+  describe('tema no envio', () => {
+    it('aplica o tema escolhido com um único PATCH depois do complete', async () => {
+      const { q, srv, settled } = setup();
+      q.add([fileOf('a.mp3', 8)], { topicId: 'T1' });
+      const items = await settled();
+      expect(srv.patches()).toHaveLength(1);
+      expect(srv.patches()[0]).toMatchObject({ path: '/api/episodes/ep-up1', json: { topicId: 'T1' } });
+      expect(items[0]).toMatchObject({ status: 'done', topicId: 'T1' });
+      expect(items[0]!.topicWarning).toBeUndefined();
+      expect((items[0]!.episode as { topicId?: string }).topicId).toBe('T1');
+    });
+
+    it('lotes com temas diferentes mantêm cada um o seu', async () => {
+      const { q, srv, settled } = setup({ partSize: 4, gate: true });
+      q.add([fileOf('a.mp3', 4)], { topicId: 'T1' });
+      q.add([fileOf('b.mp3', 4)], { topicId: 'T2' });
+      q.add([fileOf('c.mp3', 4)]);
+      srv.release();
+      await settled();
+      expect(srv.patches().map((c) => [c.path, c.json])).toEqual([
+        ['/api/episodes/ep-up1', { topicId: 'T1' }],
+        ['/api/episodes/ep-up2', { topicId: 'T2' }],
+      ]);
+    });
+
+    it('sem tema (undefined ou null): nenhum PATCH', async () => {
+      const { q, srv, settled } = setup();
+      q.add([fileOf('a.mp3', 4)]);
+      q.add([fileOf('b.mp3', 4)], { topicId: null });
+      await settled();
+      expect(srv.patches()).toHaveLength(0);
+    });
+
+    it('wav (episódio em processing) também recebe o PATCH', async () => {
+      const { q, srv, settled } = setup();
+      q.add([fileOf('a.wav', 4)], { topicId: 'T1' });
+      const items = await settled();
+      expect(items[0]!.episode?.state).toBe('processing');
+      expect(srv.patches()).toHaveLength(1);
+      expect(items[0]!.topicWarning).toBeUndefined();
+    });
+
+    it.each([[500], ['network' as const], [409], [422]])(
+      'PATCH falha (%s): item continua concluído com aviso e o próximo arquivo segue',
+      async (failure) => {
+        const { q, srv, settled } = setup({
+          partSize: 4,
+          failures: { 'PATCH /api/episodes/:id': [failure] },
+        });
+        q.add([fileOf('a.mp3', 4), fileOf('b.mp3', 4)], { topicId: 'T1' });
+        const items = await settled();
+        expect(items.map((i) => i.status)).toEqual(['done', 'done']);
+        expect(items[0]!.topicWarning).toMatch(/não foi possível definir o tema/);
+        expect(items[0]!.topicWarning).toMatch(/Aplicar tema/);
+        expect(items[0]!.episode?.id).toBe('ep-up1');
+        expect(items[1]!.topicWarning).toBeUndefined();
+        expect(srv.patches()).toHaveLength(2);
+      },
+    );
+
+    it('applyTopic reaplica, atualiza o episódio e limpa o aviso', async () => {
+      const { q, srv, settled } = setup({
+        partSize: 4,
+        failures: { 'PATCH /api/episodes/:id': [500] },
+      });
+      q.add([fileOf('a.mp3', 4)], { topicId: 'T1' });
+      const first = await settled();
+      expect(first[0]!.topicWarning).toBeTruthy();
+      await q.applyTopic(first[0]!.id);
+      const [item] = q.getItems();
+      expect(item!.topicWarning).toBeUndefined();
+      expect((item!.episode as { topicId?: string }).topicId).toBe('T1');
+      expect(srv.patches()).toHaveLength(2);
+    });
+
+    it('applyTopic que falha de novo mantém o aviso; sem pendência não faz nada', async () => {
+      const { q, srv, settled } = setup({
+        partSize: 4,
+        failures: { 'PATCH /api/episodes/:id': [500, 500] },
+      });
+      q.add([fileOf('a.mp3', 4)], { topicId: 'T1' });
+      const first = await settled();
+      await q.applyTopic(first[0]!.id);
+      expect(q.getItems()[0]!.topicWarning).toBeTruthy();
+      await q.applyTopic(first[0]!.id); // agora funciona
+      expect(q.getItems()[0]!.topicWarning).toBeUndefined();
+      await q.applyTopic(first[0]!.id); // nada a aplicar
+      expect(srv.patches()).toHaveLength(3);
+    });
+
+    it('item que termina em erro (incerto) nunca faz PATCH', async () => {
+      const { q, srv, settled } = setup({
+        partSize: 4,
+        failures: { 'POST /api/uploads/:id/complete': ['lost-504'] },
+      });
+      q.add([fileOf('a.mp3', 8)], { topicId: 'T1' });
+      const items = await settled();
+      expect(items[0]).toMatchObject({ status: 'error', unconfirmed: true });
+      expect(srv.patches()).toHaveLength(0);
+    });
+  });
 });
