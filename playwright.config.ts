@@ -11,8 +11,8 @@ function detectChannel(): 'chrome' | 'msedge' {
   const forced = process.env.E2E_CHANNEL;
   if (forced === 'chrome' || forced === 'msedge') return forced;
   const chrome = [
-    'C:\Program Files\Google\Chrome\Application\chrome.exe',
-    'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
     '/usr/bin/google-chrome',
     '/usr/bin/google-chrome-stable',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -33,6 +33,8 @@ export default defineConfig({
     baseURL: process.env.E2E_BASE_URL ?? 'http://localhost:18082',
     channel: detectChannel(),
     headless: true,
+    // o fluxo nao precisa do service worker (offline fica no checklist de aparelho real)
+    serviceWorkers: 'block',
     // politica de autoplay do Chrome headless: o clique real ja basta, mas isto evita falsos negativos
     launchOptions: { args: ['--autoplay-policy=no-user-gesture-required'] },
     trace: 'retain-on-failure',

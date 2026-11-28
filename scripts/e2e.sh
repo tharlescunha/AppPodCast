@@ -3,6 +3,7 @@
 # Uso: bash scripts/e2e.sh   (da raiz do repo ou de qualquer pasta)
 # Sobe a stack, roda `npx playwright test` e derruba tudo (down -v) ao sair, mesmo com falha.
 set -u
+export MSYS_NO_PATHCONV=1  # Git Bash: nao reescrever args que comecam com /
 cd "$(dirname "$0")/.."
 
 PROJECT=appodcast-e2e

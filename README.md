@@ -97,8 +97,12 @@ No app: fila e reprodução contínua, velocidade, ±15 s, soneca, retomada da p
 ## Trocar a senha do painel
 
 ```bash
-docker compose exec api npm run set-password -- 'nova-senha-forte-aqui'
+read -rs -p 'Nova senha: ' NOVA_SENHA; echo      # digita sem aparecer na tela nem no historico
+docker compose exec -T -e NOVA_SENHA="$NOVA_SENHA" api npm run set-password
+unset NOVA_SENHA
 ```
+
+(Também funciona `docker compose exec api npm run set-password -- '<senha>'`, mas a senha fica no histórico do shell.)
 
 Isso troca a senha do usuário único e encerra todas as sessões abertas. Alterar `ADMIN_PASSWORD` no `.env` depois da primeira subida **não** troca a senha.
 
@@ -113,11 +117,13 @@ bash scripts/backup.sh --keep 14 /caminho/dos/backups  # e mantém só os 14 mai
 
 Cada backup tem `db.sql.gz` (pg_dump feito dentro do container), `media.tar.gz` e `MANIFEST.txt` (data, commit, tamanhos e sha256). O script confere a integridade antes de concluir e não deixa backup pela metade. Ele não imprime segredos, mas **o backup contém todos os seus dados e o hash da senha**: guarde em local protegido.
 
-Backup diário às 03:30 com `cron` (`crontab -e`), mantendo 14:
+Backup diário às 03:30 com `cron` (`crontab -e` do usuário que roda o Docker), mantendo 14. O `cd` é necessário (o compose precisa achar o `docker-compose.yml` e o `.env`); o log fica na sua home:
 
 ```cron
-30 3 * * * cd /caminho/appodcast && bash scripts/backup.sh --keep 14 /mnt/backup/appodcast >> /var/log/appodcast-backup.log 2>&1
+30 3 * * * cd /caminho/appodcast && bash scripts/backup.sh --keep 14 /mnt/backup/appodcast >> "$HOME/appodcast-backup.log" 2>&1
 ```
+
+Se o seu projeto compose tem outro nome, outro arquivo ou `.env` em outro lugar, use a variável `DC` (vale para `backup.sh` e `restore.sh`): `DC="docker compose -p meu-projeto --env-file /caminho/.env" bash scripts/backup.sh /destino`. O padrão é `docker compose` na pasta do repositório.
 
 Uma cópia na mesma máquina não protege contra falha do disco: copie a pasta de backups para outro disco ou máquina (`rsync -a /mnt/backup/appodcast/ usuario@outro:/destino/`).
 

@@ -44,6 +44,13 @@ Preparação: tenha 3 episódios publicados no mesmo tema (um deles com mais de 
   Esperado: cada botão faz o que se espera; o título aparece no painel do carro.
   Observado: ______________________________________________
 
+- [ ] **2.7 Ligação telefônica.** Com um episódio tocando, receba (ou faça) uma ligação e encerre-a.
+  Esperado: o áudio pausa na ligação; ao terminar, o app retoma sozinho ou fica pausado no mesmo ponto (anote qual) e nunca toca por cima da ligação.
+  Observado: ______________________________________________
+- [ ] **2.8 Desconectar o fone.** Com fone com fio ou Bluetooth tocando, desconecte-o.
+  Esperado: o áudio pausa na hora (não sai no alto-falante).
+  Observado: ______________________________________________
+
 ## 3. Controles no app
 
 - [ ] **3.1 Arrastar a barra no Safari (iPhone).** Na tela do player, arraste a barra para frente e para trás várias vezes, também perto do fim.
@@ -88,8 +95,8 @@ Preparação: tenha 3 episódios publicados no mesmo tema (um deles com mais de 
 - [ ] **5.5 Apagar no painel.** No computador, apague um episódio que está baixado. No celular, com rede, abra o app e espere alguns segundos.
   Esperado: o episódio some da lista e dos Downloads; se estava tocando, o player pula para o próximo.
   Observado: ______________________________________________
-- [ ] **5.6 Trocar o áudio.** No painel, troque o áudio de um episódio baixado (reenviando como novo e apagando o antigo, ou conforme o painel permitir).
-  Esperado: Downloads mostra Atualizar e o arquivo antigo continua tocando até atualizar.
+- [ ] **5.6 Áudio novo de um episódio baixado.** O painel não tem "trocar áudio" no episódio: o áudio de um episódio nunca muda depois do envio. Para simular, abra o episódio baixado no painel, anote o título, exclua-o e envie o arquivo corrigido com o mesmo título e tema (vira outro episódio). No celular, com rede, abra o app.
+  Esperado: o download do episódio excluído some e o novo aparece na lista para baixar. (O botão "Atualizar download" só aparece se o servidor trocar o `audioVersion` de um mesmo episódio, o que hoje só ocorre por intervenção no banco; se quiser testá-lo, avise para criarmos um jeito.)
   Observado: ______________________________________________
 - [ ] **5.7 RISCO iOS: remoção pelo sistema.** Deixe o app sem uso por alguns dias (ou limpe os dados do Safari) e abra Downloads.
   Esperado: itens apagados pelo iOS aparecem como "Download removido pelo sistema" com Baixar de novo (que pergunta antes). Anote quanto tempo levou até acontecer.
@@ -120,6 +127,12 @@ Preparação: tenha 3 episódios publicados no mesmo tema (um deles com mais de 
   Observado: ______________________________________________
 - [ ] **8.2 Dados móveis.** Com dados móveis, ouça 10 min e veja o consumo do app nos ajustes do aparelho.
   Esperado: coerente com o tamanho do áudio (um mp3 de 10 min de 64 kbps usa ~5 MB); sem consumo em segundo plano com o app parado.
+  Observado: ______________________________________________
+
+## 9. Só se usar Cloudflare Access
+
+- [ ] **9.1 Instalar e entrar atrás do Access.** Com o hostname protegido pelo Cloudflare Access, instale o app (item 1.1) e abra-o pelo ícone; faça o desafio do Access e depois o login do app.
+  Esperado: o desafio abre dentro do app instalado, a sessão do Access dura o suficiente (anote a duração) e, depois de expirar, o app volta ao desafio sem ficar em tela branca. Downloads offline continuam tocando sem rede.
   Observado: ______________________________________________
 
 ## Resultado

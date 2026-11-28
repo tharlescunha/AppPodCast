@@ -2,6 +2,7 @@
 # Teste de fumaca da stack completa (gateway + api + admin + pwa + postgres).
 # Uso: bash scripts/smoke-compose.sh   (Git Bash no Windows ou Linux)
 set -u
+export MSYS_NO_PATHCONV=1  # Git Bash: nao reescrever args que comecam com /
 cd "$(dirname "$0")/.."
 
 PROJECT=appodcast-smoke
@@ -59,7 +60,8 @@ for path in / /admin/ /admin/episodes; do
 done
 # /admin sem barra: redirect relativo (sem host/porta), que depois resolve para HTML
 expect 301 'GET /admin' GET "$BASE/admin"
-LOC=$(grep -i '^location:' "$TMPD/head" | sed -E 's/^[^:]+: *//' | tr -d '')
+LOC=$(grep -i '^location:' "$TMPD/head" | sed -E 's/^[^:]+: *//' | tr -d '
+')
 [ "$LOC" = '/admin/' ] || fail "redirect de /admin deveria ser relativo '/admin/', veio '$LOC'"
 expect 200 'seguir redirect de /admin' GET "$BASE$LOC"
 grep -qi '<html' "$TMPD/body" || fail 'redirect de /admin nao levou a HTML'

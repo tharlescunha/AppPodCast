@@ -109,7 +109,7 @@ test('painel: enviar e publicar; PWA: tocar, recarregar e retomar a posicao', as
   expect(await serverPos()).toBeLessThanOrEqual(saved + 2);
 
   // ---- recarrega e retoma ----
-  await pwa.reload();
+  // goto numa URL nova e um carregamento completo: documento novo, novo Audio, memoria zerada
   await pwa.goto('/biblioteca');
   const play2 = pwa.getByRole('button', { name: `Reproduzir ${title}` });
   await expect(play2).toBeVisible();

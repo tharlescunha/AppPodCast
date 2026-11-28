@@ -4,9 +4,10 @@ import { loadConfig } from '../config.js';
 import { createDb } from '../db/client.js';
 import { sessions, users } from '../db/schema.js';
 
-const novaSenha = process.argv[2];
+// senha por argumento ou, para nao ficar no historico do shell, pela variavel NOVA_SENHA
+const novaSenha = process.argv[2] ?? process.env.NOVA_SENHA;
 if (!novaSenha) {
-  console.error('Uso: npm run set-password -- <novaSenha>  (em apps/api; no Docker: docker compose exec api npm run set-password -- <novaSenha>)');
+  console.error('Uso: npm run set-password -- <novaSenha>  ou  NOVA_SENHA=<novaSenha> npm run set-password');
   process.exit(1);
 }
 

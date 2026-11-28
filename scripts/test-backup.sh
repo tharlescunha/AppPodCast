@@ -4,6 +4,7 @@
 # Sobe a stack, cria tema + episodio + progresso, faz o backup, DESTROI os volumes do projeto,
 # sobe tudo vazio, restaura e confere tema, episodio, bytes do audio, progresso e login.
 set -u
+export MSYS_NO_PATHCONV=1  # Git Bash: nao reescrever args que comecam com /
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 

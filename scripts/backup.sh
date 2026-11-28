@@ -13,6 +13,8 @@
 # monta o volume "media"), em fluxo por stdout, sem montar pastas do host e sem baixar imagens.
 # Nada de segredos e impresso.
 set -euo pipefail
+# evita que o Git Bash (MSYS) reescreva argumentos que comecam com / (ex.: /data/media) como caminhos do Windows
+export MSYS_NO_PATHCONV=1
 
 KEEP=0
 DEST=''
@@ -69,7 +71,7 @@ gzip -t "$TMPDIR_B/db.sql.gz" || die 'db.sql.gz corrompido (gzip -t falhou)'
 
 echo '- midia (volume media)...'
 # shellcheck disable=SC2086
-$DC run --rm --no-deps -T --entrypoint tar api -czf - -C /data/media . > "$TMPDIR_B/media.tar.gz" \
+$DC run --rm --no-deps -T --entrypoint sh api -c 'tar -czf - -C /data/media .' > "$TMPDIR_B/media.tar.gz" \
   || die 'tar da midia falhou'
 gzip -t "$TMPDIR_B/media.tar.gz" || die 'media.tar.gz corrompido (gzip -t falhou)'
 tar -tzf "$TMPDIR_B/media.tar.gz" >/dev/null || die 'media.tar.gz ilegivel (tar -t falhou)'

@@ -7,6 +7,8 @@
 # ATENCAO: SUBSTITUI todo o banco e TODA a midia atuais pelo conteudo do backup.
 # Variavel opcional DC (padrao "docker compose"), igual ao backup.sh.
 set -euo pipefail
+# evita que o Git Bash (MSYS) reescreva argumentos que comecam com / (ex.: /data/media) como caminhos do Windows
+export MSYS_NO_PATHCONV=1
 
 YES=0
 SRC=''
@@ -59,26 +61,34 @@ if [ "$YES" -ne 1 ]; then
   [ "$answer" = restaurar ] || die 'confirmacao nao recebida; nada foi alterado'
 fi
 
+# a partir daqui api e gateway ficam parados: se algo falhar, diga como religar
+die_stopped() {
+  echo "ERRO: $*" >&2
+  echo 'A api e o gateway podem estar parados. Para religar a stack (com os dados atuais): docker compose up -d' >&2
+  echo '(se usou DC=..., rode o mesmo comando com o seu DC, trocando o final por: up -d)' >&2
+  exit 1
+}
+echo '- parando api e gateway...'
 # shellcheck disable=SC2086
-echo '- parando api e gateway...' && $DC stop api gateway >/dev/null 2>&1 || true
+$DC stop api gateway >/dev/null 2>&1 || true
 echo '- garantindo o postgres no ar...'
 # shellcheck disable=SC2086
-$DC up -d --wait postgres >/dev/null || die 'postgres nao subiu'
+$DC up -d --wait postgres >/dev/null || die_stopped 'postgres nao subiu'
 
 echo '- restaurando o banco...'
 # shellcheck disable=SC2086
 gzip -dc "$SRC/db.sql.gz" | $DC exec -T postgres psql -U podcast -d podcast -q \
-  -v ON_ERROR_STOP=1 --single-transaction >/dev/null || die 'falha ao restaurar o banco (nada foi aplicado: transacao unica)'
+  -v ON_ERROR_STOP=1 --single-transaction -f - >/dev/null \n  || die_stopped 'falha ao restaurar o banco (a restauracao do banco e uma transacao unica: nada do banco foi alterado; a midia ainda nao foi tocada)'
 
 echo '- restaurando a midia...'
 # shellcheck disable=SC2086
 $DC run --rm --no-deps -T --entrypoint sh api -c \
   'find /data/media -mindepth 1 -delete && tar -xzf - -C /data/media' < "$SRC/media.tar.gz" \
-  || die 'falha ao restaurar a midia (o banco JA foi restaurado; repita o comando)'
+  || die_stopped 'falha ao restaurar a midia (o banco JA foi restaurado e a midia pode estar incompleta; repita o restore.sh com o mesmo backup)'
 
 echo '- subindo a stack...'
 # shellcheck disable=SC2086
-$DC up -d --wait >/dev/null || die 'a stack nao ficou saudavel; veja: docker compose ps / logs'
+$DC up -d --wait >/dev/null || die_stopped 'a stack nao ficou saudavel; veja: docker compose ps / docker compose logs'
 
 echo
 echo "OK: restauracao concluida a partir de $SRC"
