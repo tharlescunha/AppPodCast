@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { me } from '../api';
+import { startDownloadsSync } from '../offline/downloadsStore';
 import { usePlayerState } from '../player/playerStore';
 import { startProgressSync } from '../sync/instance';
 import { cacheUsername, cachedUsername, clearCachedUsername, resolveSession, type SessionState } from '../session';
@@ -39,7 +40,11 @@ export function Layout() {
 
   // Sessão confirmada (ou de volta de offline): envia o que ficou pendente e busca o progresso.
   useEffect(() => {
-    if (session?.kind === 'authenticated') startProgressSync();
+    if (session?.kind === 'authenticated') {
+      startProgressSync();
+      // confere os downloads com o servidor (remove os apagados, marca versão nova/arquivo sumido)
+      startDownloadsSync();
+    }
   }, [session?.kind]);
 
   // Offline com cookie válido: ao voltar a rede, confirma a sessão de novo.

@@ -44,6 +44,11 @@ export interface PlayerOptions {
   /** null = sem persistência (padrão: localStorage, se existir) */
   storage?: StorageLike | null;
   onUnauthorized?: () => void;
+  /**
+   * O servidor respondeu 404 para o áudio (episódio apagado). O app remove o download offline
+   * desse episódio por aqui; o Player em si não conhece o armazenamento offline.
+   */
+  onEpisodeGone?: (ep: EpisodeDTO) => void;
   /** Relógio monotônico do timer de soneca. */
   now?: () => number;
   env?: { window?: Listenable; document?: Listenable & { visibilityState?: string } };
@@ -107,6 +112,7 @@ export class Player {
   private readonly fetchFn: typeof fetch;
   private readonly storage: StorageLike | null;
   private readonly onUnauthorized: () => void;
+  private readonly onEpisodeGone: (ep: EpisodeDTO) => void;
   private readonly sleepTimer: SleepTimer;
 
   private queue: PlayQueue | null = null;
@@ -139,6 +145,7 @@ export class Player {
     this.urlFor = opts.urlFor ?? audioUrl;
     this.fetchFn = opts.fetchFn ?? ((...a) => fetch(...a));
     this.onUnauthorized = opts.onUnauthorized ?? notifyUnauthorized;
+    this.onEpisodeGone = opts.onEpisodeGone ?? (() => undefined);
     this.storage = opts.storage !== undefined ? opts.storage : defaultStorage();
     this.sleepTimer = createSleepTimer(
       (fn, ms) => setTimeout(fn, ms),
@@ -588,15 +595,22 @@ export class Player {
   /** O <audio> não diz o status HTTP: sonda a URL uma vez para separar apagado, sessão e rede. */
   private async probe(ep: EpisodeDTO, token: number): Promise<void> {
     let status: number | null = null;
+    // Só o status interessa: depois dele o corpo é cancelado e a requisição abortada. Um servidor
+    // ou proxy que ignore o Range e responda 200 não pode fazer o celular baixar o arquivo todo.
+    const abort = new AbortController();
     try {
       const res = await this.fetchFn(this.urlFor(ep), {
         method: 'GET',
         headers: { Range: 'bytes=0-0' },
         credentials: 'same-origin',
+        signal: abort.signal,
       });
       status = res.status;
+      void Promise.resolve(res.body?.cancel()).catch(() => undefined);
     } catch {
       status = null;
+    } finally {
+      abort.abort();
     }
     if (token !== this.token) return;
     if (status === 404) this.episodeGone(ep);
@@ -612,6 +626,11 @@ export class Player {
 
   /** Episódio apagado no servidor: sai da fila e toca o próximo (ou para com aviso). */
   private episodeGone(ep: EpisodeDTO): void {
+    try {
+      this.onEpisodeGone(ep); // o download offline do episódio apagado não deve continuar tocando
+    } catch {
+      /* um erro aqui não pode impedir de seguir para o próximo */
+    }
     const q = this.queue;
     const following = q?.peekNext({ manual: true }) ?? null;
     q?.remove(ep.id);

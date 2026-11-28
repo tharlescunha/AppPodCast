@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { getEpisode, listEpisodes, listTopics, markHeard, markUnheard } from '../api';
 import { CoverImage } from '../components/CoverImage';
+import { DownloadButton } from '../components/DownloadButton';
 import { statusLabel } from '../components/EpisodeRow';
 import { CheckIcon, ChevronIcon, PlayIcon } from '../components/Icons';
 import { ProgressBar } from '../components/ProgressBar';
@@ -100,6 +101,7 @@ export function Episode() {
             <button type="button" className="btn btn-primary btn-lg" onClick={play}>
               <PlayIcon /> {e.listenStatus === 'inprogress' ? 'Continuar' : 'Reproduzir'}
             </button>
+            <DownloadButton ep={e} variant="full" />
             <button type="button" className="btn btn-lg" onClick={toggleHeard} disabled={busy}>
               {e.listenStatus === 'heard' ? 'Marcar como não ouvido' : 'Marcar como ouvido'}
             </button>

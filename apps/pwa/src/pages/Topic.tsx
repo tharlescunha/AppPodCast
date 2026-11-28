@@ -2,11 +2,12 @@ import { useParams } from 'react-router-dom';
 import { listEpisodes, listTopics } from '../api';
 import { CoverImage } from '../components/CoverImage';
 import { EpisodeRow } from '../components/EpisodeRow';
-import { PlayIcon } from '../components/Icons';
+import { DownloadIcon, PlayIcon } from '../components/Icons';
 import { EmptyState, ErrorState, RowsSkeleton } from '../components/States';
 import { TopBar } from '../components/TopBar';
-import { formatDuration } from '../format';
+import { formatBytes, formatDuration } from '../format';
 import { useLoad } from '../hooks';
+import { downloadsActions, downloadStateOf, useDownloads } from '../offline/downloadsStore';
 import { playEpisode } from '../player/playerStore';
 
 export function Topic() {
@@ -15,10 +16,30 @@ export function Topic() {
   // a API devolve os episódios do tema já na ordem do tema (order)
   const eps = useLoad(() => listEpisodes({ topicId: id }), [id]);
 
+  const dl = useDownloads();
   const topic = topics.data?.find((t) => t.id === id);
   const items = eps.data;
   const notFound = topics.data && !topic;
   const total = items?.reduce((s, e) => s + (e.durationSeconds ?? 0), 0) ?? 0;
+
+  // "Baixar tema inteiro": só o que ainda não está baixado (na versão atual) entra na fila
+  const kinds = (items ?? []).map((e) => downloadStateOf(dl, e).kind);
+  const doneCount = kinds.filter((k) => k === 'done').length;
+  const activeCount = kinds.filter((k) => k === 'queued' || k === 'downloading').length;
+  const failed = (items ?? []).some((e) => dl.errors[e.id]);
+  const pending = (items ?? []).filter((_, i) => kinds[i] === 'none' || kinds[i] === 'stale' || kinds[i] === 'missing');
+  const pendingBytes = pending.reduce((s, e) => s + e.sizeBytes, 0);
+
+  function downloadAll() {
+    if (!items || pending.length === 0) return;
+    const ok = window.confirm(
+      `Baixar ${pending.length} ${pending.length === 1 ? 'episódio' : 'episódios'} (${formatBytes(pendingBytes)})? Se você não estiver no Wi-Fi, isso usa seus dados móveis.`,
+    );
+    if (ok) void downloadsActions.startMany(items);
+  }
+  function cancelAll() {
+    (items ?? []).forEach((e) => downloadsActions.cancel(e.id));
+  }
 
   return (
     <div className="page page-sub">
@@ -50,6 +71,29 @@ export function Topic() {
             >
               <PlayIcon /> Reproduzir tudo
             </button>
+            {dl.supported && items && items.length > 0 && (
+              <div className="dl-full">
+                {activeCount > 0 ? (
+                  <button type="button" className="btn btn-lg" onClick={cancelAll}>
+                    Baixando {doneCount} de {items.length} · Cancelar
+                  </button>
+                ) : pending.length === 0 ? (
+                  <p className="status-pill ok" role="status">
+                    Tema baixado · {doneCount} de {items.length}
+                  </p>
+                ) : (
+                  <button type="button" className="btn btn-lg" onClick={downloadAll}>
+                    <DownloadIcon /> Baixar tema inteiro
+                    {doneCount > 0 ? ` · ${doneCount} de ${items.length} já baixados` : ` · ${formatBytes(pendingBytes)}`}
+                  </button>
+                )}
+                {failed && activeCount === 0 && (
+                  <p className="form-error" role="alert">
+                    Alguns downloads falharam. Toque de novo para tentar os que faltam.
+                  </p>
+                )}
+              </div>
+            )}
           </header>
 
           {eps.error && !items ? (

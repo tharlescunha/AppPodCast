@@ -134,3 +134,14 @@ export const ChevronDownIcon = () => (
     <path d="m5 9 7 7 7-7" />
   </Svg>
 );
+export const CloseIcon = () => (
+  <Svg>
+    <path d="M6 6l12 12M18 6 6 18" />
+  </Svg>
+);
+export const TrashIcon = () => (
+  <Svg>
+    <path d="M4.5 7h15M10 7V4.5h4V7" />
+    <path d="M6.5 7l.8 12.5h9.4L17.5 7" />
+  </Svg>
+);

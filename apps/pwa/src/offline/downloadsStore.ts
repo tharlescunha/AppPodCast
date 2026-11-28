@@ -1,0 +1,275 @@
+import type { EpisodeDTO } from '@appodcast/shared';
+import { useSyncExternalStore } from 'react';
+import { listEpisodes } from '../api';
+import { Downloads, DownloadError, type DownloadedEpisode, type DownloadsUsage } from './downloads';
+
+export interface ActiveDownload {
+  /** o episódio sendo baixado (a tela Downloads mostra título e capa dele) */
+  episode: EpisodeDTO;
+  received: number;
+  total: number;
+  /** na fila (esperando o anterior terminar) ou baixando de fato */
+  status: 'queued' | 'downloading';
+}
+
+/** Instantâneo imutável: só muda de identidade quando algo mudou (serve ao useSyncExternalStore). */
+export interface DownloadsSnapshot {
+  /** o navegador tem Cache Storage; sem isso os botões de download nem aparecem */
+  supported: boolean;
+  /** o índice já foi lido (antes disso `items` está vazio por falta de leitura, não por não ter nada) */
+  ready: boolean;
+  /** baixados, do mais antigo para o mais novo */
+  items: DownloadedEpisode[];
+  byId: Readonly<Record<string, DownloadedEpisode>>;
+  active: Readonly<Record<string, ActiveDownload>>;
+  /** mensagem do último erro por episódio (some ao tentar de novo ou ao concluir) */
+  errors: Readonly<Record<string, string>>;
+  /** ids baixados numa versão antiga do áudio (a última reconciliação com o servidor) */
+  stale: readonly string[];
+  /** ids cujo arquivo o sistema removeu */
+  missing: readonly string[];
+  /** a versão atual do episódio no servidor, para "Atualizar" e "Baixar de novo" */
+  fresh: Readonly<Record<string, EpisodeDTO>>;
+  usage: DownloadsUsage;
+}
+
+export type DownloadsLike = Pick<Downloads, 'download' | 'remove' | 'list' | 'usage' | 'reconcile'>;
+
+export type DownloadKind = 'none' | 'queued' | 'downloading' | 'done' | 'stale' | 'missing';
+
+/** Estado de download de UM episódio (`ep` é o DTO que a tela tem: do servidor, ou o guardado). */
+export function downloadStateOf(
+  snap: DownloadsSnapshot,
+  ep: Pick<EpisodeDTO, 'id' | 'audioVersion' | 'sizeBytes'>,
+): { kind: DownloadKind; percent: number; error?: string } {
+  const error = snap.errors[ep.id];
+  const act = snap.active[ep.id];
+  if (act) {
+    const percent = act.total > 0 ? Math.min(100, Math.floor((act.received / act.total) * 100)) : 0;
+    return { kind: act.status, percent, error };
+  }
+  const row = snap.byId[ep.id];
+  if (!row) return { kind: 'none', percent: 0, error };
+  if (snap.missing.includes(ep.id)) return { kind: 'missing', percent: 0, error };
+  if (row.version !== ep.audioVersion || snap.stale.includes(ep.id)) return { kind: 'stale', percent: 100, error };
+  return { kind: 'done', percent: 100, error };
+}
+
+const PROGRESS_MS = 250; // a barra de progresso re-renderiza no máximo ~4x por segundo
+
+function messageOf(e: unknown): string {
+  if (e instanceof DownloadError) return e.message;
+  return 'Não foi possível baixar. Confira a conexão e tente de novo.';
+}
+
+export class DownloadsStore {
+  private snap: DownloadsSnapshot;
+  private readonly listeners = new Set<() => void>();
+  private readonly aborts = new Map<string, AbortController>();
+  private lastEmit = 0;
+  private reconciling: Promise<void> | null = null;
+  private started = false;
+
+  constructor(
+    private readonly downloads: DownloadsLike,
+    private readonly opts: {
+      supported?: boolean;
+      listAll?: () => Promise<EpisodeDTO[]>;
+      now?: () => number;
+      isOnline?: () => boolean;
+    } = {},
+  ) {
+    this.snap = {
+      supported: opts.supported ?? Downloads.isSupported(),
+      ready: false,
+      items: [],
+      byId: {},
+      active: {},
+      errors: {},
+      stale: [],
+      missing: [],
+      fresh: {},
+      usage: { count: 0, bytes: 0 },
+    };
+  }
+
+  // ------------------------------------------------------------------ observável
+
+  getSnapshot = (): DownloadsSnapshot => this.snap;
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn);
+    if (!this.started) {
+      this.started = true;
+      void this.refresh();
+    }
+    return () => this.listeners.delete(fn);
+  };
+
+  private set(patch: Partial<DownloadsSnapshot>): void {
+    this.snap = { ...this.snap, ...patch };
+    this.lastEmit = (this.opts.now ?? Date.now)();
+    this.listeners.forEach((l) => l());
+  }
+
+  // ------------------------------------------------------------------ leitura
+
+  /** Relê o índice e o uso de espaço. */
+  async refresh(): Promise<void> {
+    if (!this.snap.supported) {
+      this.set({ ready: true });
+      return;
+    }
+    try {
+      const [items, usage] = await Promise.all([this.downloads.list(), this.downloads.usage()]);
+      const byId: Record<string, DownloadedEpisode> = {};
+      for (const r of items) byId[r.id] = r;
+      this.set({ items, byId, usage, ready: true });
+    } catch {
+      this.set({ ready: true });
+    }
+  }
+
+  // ------------------------------------------------------------------ ações
+
+  /** Baixa (ou atualiza/rebaixa) um episódio. Resolve quando termina; nunca lança (o erro vai para `errors`). */
+  async start(ep: EpisodeDTO): Promise<void> {
+    if (!this.snap.supported || this.aborts.has(ep.id)) return;
+    const ac = new AbortController();
+    this.aborts.set(ep.id, ac);
+    const { [ep.id]: _gone, ...restErrors } = this.snap.errors;
+    void _gone;
+    this.set({
+      active: { ...this.snap.active, [ep.id]: { episode: ep, received: 0, total: ep.sizeBytes, status: 'queued' } },
+      errors: restErrors,
+    });
+    try {
+      await this.downloads.download(
+        ep,
+        (received, total) => {
+          const prev = this.snap.active[ep.id];
+          if (!prev) return;
+          const first = prev.status === 'queued';
+          const done = received >= total;
+          const now = (this.opts.now ?? Date.now)();
+          if (!first && !done && now - this.lastEmit < PROGRESS_MS) return;
+          this.set({ active: { ...this.snap.active, [ep.id]: { episode: ep, received, total, status: 'downloading' } } });
+        },
+        ac.signal,
+      );
+      const { [ep.id]: _f, ...fresh } = this.snap.fresh;
+      void _f;
+      this.set({
+        stale: this.snap.stale.filter((id) => id !== ep.id),
+        missing: this.snap.missing.filter((id) => id !== ep.id),
+        fresh,
+      });
+    } catch (e) {
+      if (!ac.signal.aborted) this.set({ errors: { ...this.snap.errors, [ep.id]: messageOf(e) } });
+    } finally {
+      this.aborts.delete(ep.id);
+      const { [ep.id]: _a, ...active } = this.snap.active;
+      void _a;
+      this.set({ active });
+      await this.refresh();
+    }
+  }
+
+  /** Enfileira todos os que ainda não estão baixados (na versão atual) nem em andamento. */
+  async startMany(eps: EpisodeDTO[]): Promise<void> {
+    const todo = eps.filter((e) => {
+      const k = downloadStateOf(this.snap, e).kind;
+      return k === 'none' || k === 'stale' || k === 'missing';
+    });
+    await Promise.all(todo.map((e) => this.start(e)));
+  }
+
+  cancel(id: string): void {
+    this.aborts.get(id)?.abort();
+  }
+
+  async remove(id: string): Promise<void> {
+    this.cancel(id);
+    try {
+      await this.downloads.remove(id);
+    } finally {
+      this.set({
+        stale: this.snap.stale.filter((x) => x !== id),
+        missing: this.snap.missing.filter((x) => x !== id),
+      });
+      await this.refresh();
+    }
+  }
+
+  /**
+   * Confere os downloads com o servidor. Usa SEMPRE a lista completa e sem filtros de episódios
+   * publicados (a Início e a Biblioteca filtrada mostram só um recorte: um episódio fora do recorte
+   * não está apagado). Silencioso: sem rede ou com erro, não faz nada.
+   */
+  reconcileNow(): Promise<void> {
+    if (this.reconciling) return this.reconciling;
+    const online = this.opts.isOnline ?? (() => typeof navigator === 'undefined' || navigator.onLine !== false);
+    if (!this.snap.supported || !online()) return Promise.resolve();
+    const run = async () => {
+      if ((await this.downloads.list()).length === 0) return;
+      const all = await (this.opts.listAll ?? (() => listEpisodes({})))();
+      const r = await this.downloads.reconcile(all);
+      const byId = new Map(all.map((e) => [e.id, e]));
+      const fresh: Record<string, EpisodeDTO> = {};
+      for (const id of [...r.stale, ...r.missing]) {
+        const e = byId.get(id);
+        if (e) fresh[id] = e;
+      }
+      this.set({ stale: r.stale, missing: r.missing, fresh });
+      await this.refresh();
+    };
+    this.reconciling = run()
+      .catch(() => undefined)
+      .finally(() => {
+        this.reconciling = null;
+      });
+    return this.reconciling;
+  }
+}
+
+// ------------------------------------------------------------------ instância do app
+
+let instance: DownloadsStore | null = null;
+let downloadsInstance: Downloads | null = null;
+
+/** O motor de downloads do app (criado no primeiro uso; o player o usa para limpar episódios apagados). */
+export function downloadsEngine(): Downloads {
+  return (downloadsInstance ??= new Downloads());
+}
+
+export function downloadsStore(): DownloadsStore {
+  return (instance ??= new DownloadsStore(downloadsEngine()));
+}
+
+/** Ações estáveis para a UI (não mudam entre renders). */
+export const downloadsActions = {
+  start: (ep: EpisodeDTO) => downloadsStore().start(ep),
+  startMany: (eps: EpisodeDTO[]) => downloadsStore().startMany(eps),
+  cancel: (id: string) => downloadsStore().cancel(id),
+  remove: (id: string) => downloadsStore().remove(id),
+  reconcileNow: () => downloadsStore().reconcileNow(),
+  refresh: () => downloadsStore().refresh(),
+};
+
+/** Estado compartilhado dos downloads (um só para o app inteiro). */
+export function useDownloads(): DownloadsSnapshot {
+  const s = downloadsStore();
+  return useSyncExternalStore(s.subscribe, s.getSnapshot, s.getSnapshot);
+}
+
+let syncStarted = false;
+/**
+ * Confere os downloads com o servidor agora e sempre que a rede volta. Chamado quando a sessão
+ * está confirmada (Layout). Nunca baixa nada sozinho: só remove o que o servidor apagou e marca o que mudou.
+ */
+export function startDownloadsSync(): void {
+  void downloadsStore().reconcileNow();
+  if (syncStarted || typeof window === 'undefined') return;
+  syncStarted = true;
+  window.addEventListener('online', () => void downloadsStore().reconcileNow());
+}

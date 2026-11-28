@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { ApiError } from '../api';
 
 export function EmptyState({
@@ -22,17 +23,28 @@ export function EmptyState({
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  const msg =
-    offline || !(error instanceof ApiError)
-      ? 'Sem conexão com o servidor.'
-      : error.status === 404
-        ? 'Não encontramos isso.'
-        : 'Algo deu errado ao carregar.';
+  if (offline || !(error instanceof ApiError)) {
+    // sem rede (fetch rejeitou): em vez de um erro genérico, leva aos episódios baixados
+    return (
+      <div className="empty-state" role="alert">
+        <span className="empty-glyph" aria-hidden="true">!</span>
+        <h2>Você está sem conexão.</h2>
+        <p className="muted">Veja seus downloads.</p>
+        <Link to="/downloads" className="btn btn-primary">
+          Ir para Downloads
+        </Link>
+        <button type="button" className="btn" onClick={onRetry}>
+          Tentar de novo
+        </button>
+      </div>
+    );
+  }
+  const msg = error.status === 404 ? 'Não encontramos isso.' : 'Algo deu errado ao carregar.';
   return (
     <div className="empty-state" role="alert">
       <span className="empty-glyph" aria-hidden="true">!</span>
       <h2>{msg}</h2>
-      {!(error instanceof ApiError && error.status === 404) && (
+      {error.status !== 404 && (
         <button type="button" className="btn" onClick={onRetry}>
           Tentar de novo
         </button>

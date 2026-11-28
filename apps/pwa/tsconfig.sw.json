@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "ES2022",
+    "lib": ["ES2022", "WebWorker"],
+    "types": []
+  },
+  "include": [
+    "src/sw.ts",
+    "src/swRoutes.ts",
+    "src/offline/range.ts",
+    "src/offline/swAudio.ts",
+    "src/offline/swCovers.ts"
+  ]
+}

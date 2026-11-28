@@ -374,3 +374,22 @@ img {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
   .skeleton { animation: none; }
 }
+
+/* ---------- downloads ---------- */
+.dl-btn.done { color: var(--ok); }
+.dl-btn.stale { color: var(--accent); }
+.dl-btn.failed { color: var(--danger); }
+.dl-ring {
+  --pct: 0;
+  display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--pct) * 1%), var(--surface-3) 0);
+  position: relative; color: var(--text);
+}
+.dl-ring::before { content: ''; position: absolute; inset: 3px; border-radius: 50%; background: var(--bg); }
+.dl-ring svg { position: relative; width: 14px; height: 14px; }
+.dl-full { display: flex; flex-direction: column; gap: 8px; }
+.dl-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dl-item { padding: 4px 0; }
+.dl-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.dl-note { font-size: 13px; color: var(--muted); }
+.dl-note.warn { color: var(--danger); }

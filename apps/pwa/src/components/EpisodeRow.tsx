@@ -2,6 +2,7 @@ import type { EpisodeDTO } from '@appodcast/shared';
 import { Link } from 'react-router-dom';
 import { formatDuration, progressPercent } from '../format';
 import { CoverImage } from './CoverImage';
+import { DownloadButton } from './DownloadButton';
 import { CheckIcon, PlayIcon } from './Icons';
 import { ProgressBar } from './ProgressBar';
 
@@ -47,6 +48,7 @@ export function EpisodeRow({
           {ep.listenStatus === 'inprogress' && <ProgressBar percent={pct} />}
         </span>
       </Link>
+      <DownloadButton ep={ep} variant="icon" />
       <button type="button" className="icon-btn play-btn" aria-label={`Reproduzir ${ep.title}`} onClick={() => onPlay(ep)}>
         <PlayIcon />
       </button>

@@ -106,7 +106,15 @@ interface Ctx {
   player: Player;
 }
 
-function setup(over: { storage?: ReturnType<typeof memoryStorage>; fetchStatus?: number | 'offline' } = {}): Ctx {
+function setup(
+  over: {
+    storage?: ReturnType<typeof memoryStorage>;
+    fetchStatus?: number | 'offline';
+    onEpisodeGone?: (ep: EpisodeDTO) => void;
+    /** espiona o cancelamento do corpo da resposta da sonda */
+    bodyCancel?: ReturnType<typeof vi.fn>;
+  } = {},
+): Ctx {
   const audio = new FakeAudio();
   const sync = new FakeSync();
   const win = new FakeTarget();
@@ -114,7 +122,10 @@ function setup(over: { storage?: ReturnType<typeof memoryStorage>; fetchStatus?:
   const storage = over.storage ?? memoryStorage();
   const fetchFn = vi.fn(async () => {
     if (over.fetchStatus === 'offline') throw new TypeError('Failed to fetch');
-    return { status: over.fetchStatus ?? 200 } as Response;
+    return {
+      status: over.fetchStatus ?? 200,
+      body: over.bodyCancel ? { cancel: over.bodyCancel } : null,
+    } as unknown as Response;
   });
   const unauthorized = vi.fn();
   const player = new Player({
@@ -123,6 +134,7 @@ function setup(over: { storage?: ReturnType<typeof memoryStorage>; fetchStatus?:
     storage,
     fetchFn: fetchFn as unknown as typeof fetch,
     onUnauthorized: unauthorized,
+    onEpisodeGone: over.onEpisodeGone,
     env: { window: win, document: doc },
     urlFor: (e) => `/a/${e.id}`,
   });
@@ -406,6 +418,70 @@ describe('Player: erros', () => {
     await tick();
     expect(c.player.getState().error).toMatch(/não está mais disponível/);
     expect(c.player.getState().paused).toBe(true);
+  });
+
+  it('404 do áudio: avisa o gancho onEpisodeGone (o download offline desse episódio é removido)', async () => {
+    const gone = vi.fn();
+    const c = setup({ fetchStatus: 404, onEpisodeGone: gone });
+    c.player.play(q(['a', 'b']));
+    await loaded(c);
+    c.audio.error = { code: 4 };
+    c.audio.emit('error');
+    await tick();
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect((gone.mock.calls[0]![0] as EpisodeDTO).id).toBe('a');
+  });
+
+  it('404 sem próximo também remove o download; erro de rede/500/401 não removem nada', async () => {
+    const gone = vi.fn();
+    const c = setup({ fetchStatus: 404, onEpisodeGone: gone });
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.error = { code: 4 };
+    c.audio.emit('error');
+    await tick();
+    expect(gone).toHaveBeenCalledTimes(1);
+    for (const status of [500, 401, 'offline'] as const) {
+      const g = vi.fn();
+      const d = setup({ fetchStatus: status, onEpisodeGone: g });
+      d.player.play(q(['a']));
+      await loaded(d);
+      d.audio.error = { code: 4 };
+      d.audio.emit('error');
+      await tick();
+      expect(g, String(status)).not.toHaveBeenCalled();
+    }
+  });
+
+  it('um gancho onEpisodeGone que lança não impede de pular para o próximo', async () => {
+    const c = setup({
+      fetchStatus: 404,
+      onEpisodeGone: () => {
+        throw new Error('boom');
+      },
+    });
+    c.player.play(q(['a', 'b']));
+    await loaded(c);
+    c.audio.error = { code: 4 };
+    c.audio.emit('error');
+    await tick();
+    expect(c.player.getState().episode?.id).toBe('b');
+  });
+
+  it('a sonda cancela o corpo da resposta assim que sabe o status (um servidor que ignora Range não baixa o arquivo)', async () => {
+    for (const status of [200, 206, 404, 500]) {
+      const cancel = vi.fn(async () => undefined);
+      const c = setup({ fetchStatus: status, bodyCancel: cancel });
+      c.player.play(q(['a', 'b']));
+      await loaded(c);
+      c.audio.error = { code: 4 };
+      c.audio.emit('error');
+      await tick();
+      expect(cancel, String(status)).toHaveBeenCalledTimes(1);
+      const init = c.fetchFn.mock.calls[0]![1] as unknown as RequestInit;
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      expect(init.signal?.aborted).toBe(true);
+    }
   });
 
   it('401 do áudio: aciona o tratamento de sessão expirada', async () => {

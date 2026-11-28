@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { EpisodeDTO } from '@appodcast/shared';
 import { listTopics } from '../api';
+import { downloadsStore } from '../offline/downloadsStore';
 import { progressSync } from '../sync/instance';
 import { setupMediaSession, type MediaSessionHandle } from './media-session';
 import { Player, type PlaybackState, type TickState } from './player';
@@ -31,7 +32,12 @@ function engine(): Player {
   const audio = new Audio();
   audio.preload = 'metadata';
   audio.setAttribute('playsinline', '');
-  player = new Player({ audio, sync: progressSync });
+  player = new Player({
+    audio,
+    sync: progressSync,
+    // 404 no áudio = episódio apagado no servidor: o download offline dele também sai
+    onEpisodeGone: (ep) => void downloadsStore().remove(ep.id).catch(() => undefined),
+  });
   media = setupMediaSession(player, {
     topicName: (ep) => (ep.topicId ? topicNames.get(ep.topicId) : undefined),
   });
