@@ -1,0 +1,102 @@
+import type { EpisodeDTO, ListenStatus, ProgressDTO, TopicDTO } from '@appodcast/shared';
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+let onUnauthorized: () => void = () => {
+  if (window.location.pathname !== '/login') window.location.assign('/login');
+};
+export function setUnauthorizedHandler(fn: () => void): void {
+  onUnauthorized = fn;
+}
+
+interface ReqOpts {
+  method?: string;
+  json?: unknown;
+  /** 401 não redireciona (chamada de login / sonda de sessão). */
+  noRedirect?: boolean;
+}
+
+async function request<T>(path: string, opts: ReqOpts = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  let body: BodyInit | undefined;
+  if (opts.json !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(opts.json);
+  }
+  const res = await fetch(path, {
+    method: opts.method ?? 'GET',
+    credentials: 'same-origin',
+    headers,
+    body,
+  });
+  if (res.ok) {
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
+  }
+  let data: { error?: string; message?: string } = {};
+  try {
+    data = (await res.json()) as typeof data;
+  } catch {
+    /* corpo vazio */
+  }
+  if (res.status === 401 && !opts.noRedirect) onUnauthorized();
+  throw new ApiError(
+    res.status,
+    data.error ?? 'error',
+    data.message ?? data.error ?? `Erro ${res.status}`,
+  );
+}
+
+export const login = (username: string, password: string) =>
+  request<{ username: string }>('/api/auth/login', {
+    method: 'POST',
+    json: { username, password },
+    noRedirect: true,
+  });
+export const logout = () => request<{ ok: true }>('/api/auth/logout', { method: 'POST' });
+export const me = () => request<{ username: string }>('/api/auth/me', { noRedirect: true });
+
+export interface HomeData {
+  continueListening: EpisodeDTO[];
+  newest: EpisodeDTO[];
+  topics: TopicDTO[];
+}
+export const home = () => request<HomeData>('/api/home');
+
+export interface ListParams {
+  status?: ListenStatus;
+  /** uuid do tema, ou 'none' para episódios sem tema */
+  topicId?: string;
+  q?: string;
+}
+
+/**
+ * Lista episódios publicados. O PWA nunca envia `includeDrafts`: rascunhos,
+ * processando e erro jamais devem aparecer para quem ouve.
+ */
+export async function listEpisodes(params: ListParams): Promise<EpisodeDTO[]> {
+  const qs = new URLSearchParams();
+  if (params.status) qs.set('status', params.status);
+  if (params.topicId) qs.set('topicId', params.topicId);
+  const q = params.q?.trim();
+  if (q) qs.set('q', q);
+  const query = qs.toString();
+  const r = await request<{ items: EpisodeDTO[] }>(`/api/episodes${query ? `?${query}` : ''}`);
+  return r.items;
+}
+export const getEpisode = (id: string) => request<EpisodeDTO>(`/api/episodes/${encodeURIComponent(id)}`);
+export const listTopics = () => request<TopicDTO[]>('/api/topics');
+
+export const markHeard = (id: string) =>
+  request<ProgressDTO>(`/api/progress/${encodeURIComponent(id)}/complete`, { method: 'POST' });
+export const markUnheard = (id: string) =>
+  request<ProgressDTO>(`/api/progress/${encodeURIComponent(id)}/reset`, { method: 'POST' });
