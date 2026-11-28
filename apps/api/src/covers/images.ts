@@ -85,6 +85,22 @@ export function makeCoverPath(kind: CoverKind, id: string): string {
   return `covers/${kind}/${id}.${Date.now()}`;
 }
 
+/**
+ * Capa do episódio: a própria; senão a do tema (a mesma rota `/api/episodes/:id/cover`, que já
+ * cai para a capa do tema no servidor), com versão `t<marca do tema>`. Trocar qualquer uma das
+ * capas muda o `v`, invalidando o cache do navegador, do service worker e do download offline.
+ */
+export function episodeCoverUrl(
+  id: string,
+  coverPath: string | null | undefined,
+  topicCoverPath: string | null | undefined,
+): string | null {
+  if (coverPath) return coverUrlFor('episode', id, coverPath);
+  if (!topicCoverPath) return null;
+  const version = topicCoverPath.slice(topicCoverPath.lastIndexOf('.') + 1);
+  return `/api/episodes/${id}/cover?size=512&v=${encodeURIComponent(`t${version}`)}`;
+}
+
 export function coverUrlFor(
   kind: CoverKind,
   id: string,

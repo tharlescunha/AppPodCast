@@ -1,5 +1,5 @@
 import type { EpisodeDTO, ProgressDTO } from '@appodcast/shared';
-import { coverUrlFor } from '../covers/images.js';
+import { episodeCoverUrl } from '../covers/images.js';
 import type { episodes, progress } from '../db/schema.js';
 import { listenStatus } from './listen-status.js';
 
@@ -17,6 +17,8 @@ export function toProgressDTO(row: typeof progress.$inferSelect): ProgressDTO {
 export function toEpisodeDTO(
   row: typeof episodes.$inferSelect,
   progressRow: typeof progress.$inferSelect | null,
+  /** `cover_path` do tema do episódio (a capa é herdada quando o episódio não tem a sua). */
+  topicCoverPath: string | null = null,
 ): EpisodeDTO {
   return {
     id: row.id,
@@ -31,7 +33,7 @@ export function toEpisodeDTO(
     sizeBytes: row.sizeBytes,
     mime: row.mime,
     audioVersion: row.audioVersion,
-    coverUrl: coverUrlFor('episode', row.id, row.coverPath),
+    coverUrl: episodeCoverUrl(row.id, row.coverPath, topicCoverPath),
     createdAt: row.createdAt.toISOString(),
     progress: progressRow ? toProgressDTO(progressRow) : null,
     listenStatus: listenStatus(progressRow, row.durationSeconds),

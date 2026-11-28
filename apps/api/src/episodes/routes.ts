@@ -48,11 +48,12 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
 
   async function loadDto(id: string) {
     const [r] = await db
-      .select({ episode: episodes, progress })
+      .select({ episode: episodes, progress, topicCover: topics.coverPath })
       .from(episodes)
       .leftJoin(progress, eq(progress.episodeId, episodes.id))
+      .leftJoin(topics, eq(topics.id, episodes.topicId))
       .where(eq(episodes.id, id));
-    return r ? toEpisodeDTO(r.episode, r.progress) : null;
+    return r ? toEpisodeDTO(r.episode, r.progress, r.topicCover) : null;
   }
 
   app.get('/api/episodes', auth, async (req, reply) => {
@@ -78,14 +79,15 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
 
     const byTopic = topicId !== undefined && topicId !== 'none';
     const rows = await db
-      .select({ episode: episodes, progress })
+      .select({ episode: episodes, progress, topicCover: topics.coverPath })
       .from(episodes)
       .leftJoin(progress, eq(progress.episodeId, episodes.id))
+      .leftJoin(topics, eq(topics.id, episodes.topicId))
       .where(conds.length ? and(...conds) : undefined)
       .orderBy(
         ...(byTopic ? [asc(episodes.order), desc(episodes.createdAt)] : [desc(episodes.createdAt)]),
       );
-    return { items: rows.map((r) => toEpisodeDTO(r.episode, r.progress)) };
+    return { items: rows.map((r) => toEpisodeDTO(r.episode, r.progress, r.topicCover)) };
   });
 
   app.get('/api/stats', auth, async () => {

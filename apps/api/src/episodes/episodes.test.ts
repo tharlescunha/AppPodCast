@@ -348,6 +348,46 @@ describe('episódios', () => {
     expect(res.statusCode).toBe(422);
   });
 
+  it('capa herdada do tema: coverUrl do episódio aponta para a rota do episódio com versão do tema (lista, um e home)', async () => {
+    const topic = await mkTopic();
+    const e = await ep({ topicId: topic.id, state: 'published' });
+    const noTopic = await ep({ state: 'published' });
+    const own = await ep({ topicId: topic.id, state: 'published' });
+    const m0 = multipart('t.png', 'image/png', await png());
+    const putTopic = () =>
+      t.app.inject({
+        method: 'PUT',
+        url: `/api/topics/${topic.id}/cover`,
+        headers: { cookie, ...m0.headers },
+        payload: m0.payload,
+      });
+    expect((await get(`/api/episodes/${e.id}`)).json().coverUrl).toBeNull(); // tema ainda sem capa
+    await putTopic();
+
+    const one = (await get(`/api/episodes/${e.id}`)).json().coverUrl as string;
+    expect(one).toMatch(new RegExp(`^/api/episodes/${e.id}/cover\\?size=512&v=t\\d+$`));
+    const items = (await get('/api/episodes')).json().items as { id: string; coverUrl: string | null }[];
+    expect(items.find((i) => i.id === e.id)!.coverUrl).toBe(one);
+    expect(items.find((i) => i.id === noTopic.id)!.coverUrl).toBeNull();
+    expect((await get(one)).statusCode).toBe(200); // a rota do episódio serve a capa do tema
+
+    // trocar a capa do tema muda o v (invalida caches)
+    await new Promise((r) => setTimeout(r, 5));
+    await putTopic();
+    const after = (await get(`/api/episodes/${e.id}`)).json().coverUrl as string;
+    expect(after).not.toBe(one);
+
+    // capa própria vence a do tema
+    const m = multipart('e.png', 'image/png', await png());
+    await t.app.inject({
+      method: 'PUT',
+      url: `/api/episodes/${own.id}/cover`,
+      headers: { cookie, ...m.headers },
+      payload: m.payload,
+    });
+    expect((await get(`/api/episodes/${own.id}`)).json().coverUrl).toMatch(/v=\d+$/);
+  });
+
   it('GET /api/episodes/:id: 404 para id inexistente ou inválido', async () => {
     expect((await get('/api/episodes/00000000-0000-4000-8000-000000000009')).statusCode).toBe(404);
     expect((await get('/api/episodes/abc')).statusCode).toBe(404);
