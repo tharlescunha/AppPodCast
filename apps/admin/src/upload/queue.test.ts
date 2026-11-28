@@ -5,16 +5,16 @@ import { createFakeServer, fileOf } from './fakeServer';
 const noSleep = () => Promise.resolve();
 const FINAL = ['done', 'error', 'canceled'];
 
-function setup(opts: Parameters<typeof createFakeServer>[0] = { partSize: 4 }) {
+function setup(opts: Parameters<typeof createFakeServer>[0] & { topicPatchTimeoutMs?: number } = { partSize: 4 }) {
   const srv = createFakeServer(opts);
-  const q = new UploadQueue({ fetch: srv.fetch, sleep: noSleep });
+  const q = new UploadQueue({ fetch: srv.fetch, sleep: noSleep, topicPatchTimeoutMs: opts.topicPatchTimeoutMs });
   const history: QueueItem[][] = [];
   q.onChange((items) => history.push(items));
   /** Resolve quando todos os itens estiverem em estado final. */
   const settled = () =>
     new Promise<QueueItem[]>((resolve) => {
       const check = (items: QueueItem[]) => {
-        if (items.length && items.every((i) => FINAL.includes(i.status))) {
+        if (items.length && items.every((i) => FINAL.includes(i.status) && !i.applying)) {
           off();
           resolve(items);
         }
@@ -273,6 +273,63 @@ describe('UploadQueue', () => {
       const items = await settled();
       expect(items[0]).toMatchObject({ status: 'error', unconfirmed: true });
       expect(srv.patches()).toHaveLength(0);
+    });
+    it('PATCH pendente não atrasa o próximo arquivo; estourou o prazo vira aviso e applyTopic funciona', async () => {
+      const { q, srv } = setup({ partSize: 4, hangPatch: true, topicPatchTimeoutMs: 60 });
+      q.add([fileOf('a.mp3', 4), fileOf('b.mp3', 4)], { topicId: 'T1' });
+      // b conclui o upload enquanto o PATCH de a ainda está pendente
+      await new Promise<void>((resolve) => {
+        const check = () => {
+          const [, b] = q.getItems();
+          if (b?.status === 'done') {
+            off();
+            resolve();
+          }
+        };
+        const off = q.onChange(check);
+        check();
+      });
+      const [a] = q.getItems();
+      expect(a).toMatchObject({ status: 'done', applying: true });
+      expect(a!.topicWarning).toBeUndefined();
+      await new Promise((r) => setTimeout(r, 200));
+      const [a2, b2] = q.getItems();
+      expect(a2).toMatchObject({ applying: false });
+      expect(a2!.topicWarning).toMatch(/Aplicar tema/);
+      expect(b2!.topicWarning).toMatch(/Aplicar tema/);
+      srv.releasePatches();
+      await q.applyTopic(a2!.id);
+      expect(q.getItems()[0]!.topicWarning).toBeUndefined();
+      expect((q.getItems()[0]!.episode as { topicId?: string }).topicId).toBe('T1');
+    });
+
+    it('applying fica true durante o PATCH e applyTopic duplo envia um só', async () => {
+      const { q, srv } = setup({ partSize: 4, failures: { 'PATCH /api/episodes/:id': [500] } });
+      q.add([fileOf('a.mp3', 4)], { topicId: 'T1' });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(q.getItems()[0]!.topicWarning).toBeTruthy();
+      srv.hold(); // o próximo PATCH fica pendente
+      const first = q.applyTopic(q.getItems()[0]!.id);
+      expect(q.getItems()[0]!.applying).toBe(true);
+      const second = q.applyTopic(q.getItems()[0]!.id);
+      expect(srv.patches()).toHaveLength(2);
+      srv.releasePatches();
+      await Promise.all([first, second]);
+      expect(srv.patches()).toHaveLength(2);
+      expect(q.getItems()[0]).toMatchObject({ applying: false });
+      expect(q.getItems()[0]!.topicWarning).toBeUndefined();
+    });
+
+    it('remover durante o PATCH é seguro', async () => {
+      const { q, srv } = setup({ partSize: 4, hangPatch: true });
+      q.add([fileOf('a.mp3', 4)], { topicId: 'T1' });
+      await new Promise((r) => setTimeout(r, 30));
+      const [a] = q.getItems();
+      expect(a!.applying).toBe(true);
+      q.remove(a!.id);
+      srv.releasePatches();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(q.getItems()).toEqual([]);
     });
   });
 });

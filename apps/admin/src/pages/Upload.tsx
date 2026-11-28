@@ -21,6 +21,7 @@ function statusText(i: QueueItem): string {
     case 'uploading':
       return 'Enviando…';
     case 'done':
+      if (i.applying) return 'Definindo tema…';
       return i.episode?.state === 'processing' ? 'Convertendo no servidor…' : 'Concluído';
     case 'error':
       return 'Erro';
@@ -66,7 +67,7 @@ const Row = memo(function Row({ item, topicName }: { item: QueueItem; topicName:
       </div>
       <div className="actions">
         {item.status === 'done' && item.topicWarning && (
-          <button className="btn btn-sm" onClick={() => void uploadQueue.applyTopic(item.id)}>Aplicar tema</button>
+          <button className="btn btn-sm" disabled={item.applying} onClick={() => void uploadQueue.applyTopic(item.id)}>Aplicar tema</button>
         )}
         {item.status === 'done' && item.episode && (
           <Link className="btn btn-sm" to={`/episodes/${item.episode.id}`}>Editar</Link>

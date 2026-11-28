@@ -10,7 +10,11 @@ import {
 export interface QueueDeps extends UploadDeps {
   /** PATCH do episódio (tema). Padrão: usa `fetch` da própria fila. */
   updateEpisode?: (id: string, patch: EpisodePatch) => Promise<EpisodeDTO>;
+  /** Prazo do PATCH de tema (padrão 15 s); estourou, vira aviso com 'Aplicar tema'. */
+  topicPatchTimeoutMs?: number;
 }
+
+const TOPIC_PATCH_TIMEOUT_MS = 15000;
 
 export const TOPIC_WARNING =
   "Enviado, mas não foi possível definir o tema. Toque em 'Aplicar tema' para tentar de novo.";
@@ -31,6 +35,8 @@ export interface QueueItem {
   topicId?: string | null;
   /** O envio deu certo, mas o PATCH do tema falhou: oferecer 'Aplicar tema'. */
   topicWarning?: string;
+  /** O PATCH do tema está em andamento ('Definindo tema…'). */
+  applying?: boolean;
 }
 
 interface Entry {
@@ -143,38 +149,62 @@ export class UploadQueue {
     if (this.entries.includes(e)) this.emit();
   }
 
-  private patchEpisode(id: string, patch: EpisodePatch): Promise<EpisodeDTO> {
+  private patchEpisode(id: string, patch: EpisodePatch, signal: AbortSignal): Promise<EpisodeDTO> {
     if (this.deps.updateEpisode) return this.deps.updateEpisode(id, patch);
-    return this.deps.fetch(`/api/episodes/${id}`, {
-      method: 'PATCH',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    }).then((res) => {
-      if (!res.ok) throw new Error(`Erro ${res.status}`);
-      return res.json() as Promise<EpisodeDTO>;
-    });
+    return this.deps
+      .fetch(`/api/episodes/${id}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+        signal,
+      })
+      .then((res) => {
+        if (!res.ok) throw new Error(`Erro ${res.status}`);
+        return res.json() as Promise<EpisodeDTO>;
+      });
   }
 
-  private async assignTopic(
-    episode: EpisodeDTO,
-    topicId: string | null | undefined,
-  ): Promise<{ episode: EpisodeDTO; topicWarning?: string }> {
-    if (!topicId) return { episode };
+  /**
+   * Um PATCH de tema, com prazo. Nunca segura a fila: o item já está 'done' e só recebe o
+   * resultado (episódio atualizado ou aviso). Se o item foi removido, o resultado é descartado.
+   */
+  private async runTopicPatch(e: Entry): Promise<void> {
+    const episode = e.item.episode;
+    const topicId = e.item.topicId;
+    if (!episode || !topicId) {
+      this.patch(e, { applying: false });
+      return;
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('timeout'));
+      }, this.deps.topicPatchTimeoutMs ?? TOPIC_PATCH_TIMEOUT_MS);
+    });
     try {
-      return { episode: await this.patchEpisode(episode.id, { topicId }) };
+      const updated = await Promise.race([
+        this.patchEpisode(episode.id, { topicId }, controller.signal),
+        timeout,
+      ]);
+      this.patch(e, { episode: updated, topicWarning: undefined, applying: false });
     } catch {
-      return { episode, topicWarning: TOPIC_WARNING };
+      this.patch(e, { topicWarning: TOPIC_WARNING, applying: false });
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  /** Reaplica o tema de um item concluído cujo PATCH falhou. */
-  async applyTopic(id: string): Promise<void> {
+  /** Reaplica o tema de um item concluído cujo PATCH falhou (sem efeito se já estiver aplicando). */
+  applyTopic(id: string): Promise<void> {
     const e = this.find(id);
-    if (!e || e.item.status !== 'done' || !e.item.episode || !e.item.topicWarning) return;
-    const episode = e.item.episode;
-    const r = await this.assignTopic(episode, e.item.topicId);
-    this.patch(e, { episode: r.episode, topicWarning: r.topicWarning });
+    if (!e || e.item.status !== 'done' || !e.item.episode || !e.item.topicWarning || e.item.applying) {
+      return Promise.resolve();
+    }
+    this.patch(e, { applying: true, topicWarning: undefined });
+    return this.runTopicPatch(e);
   }
 
   private async pump(): Promise<void> {
@@ -205,9 +235,11 @@ export class UploadQueue {
         onProgress: (sent) => this.patch(e, { sentBytes: sent }),
       });
       e.session = undefined;
-      // Um PATCH só; se falhar o envio continua valendo (aviso + 'Aplicar tema').
-      const withTopic = await this.assignTopic(episode, e.item.topicId);
-      this.patch(e, { status: 'done', sentBytes: e.item.size, ...withTopic });
+      // Concluído já; o tema (um PATCH) segue em paralelo sem segurar o próximo arquivo.
+      // Se falhar, o envio continua valendo (aviso + 'Aplicar tema').
+      const applying = !!e.item.topicId;
+      this.patch(e, { status: 'done', sentBytes: e.item.size, episode, applying: applying || undefined });
+      if (applying) void this.runTopicPatch(e);
     } catch (err) {
       if (isAbortError(err)) {
         e.session = undefined; // o upload foi apagado no servidor

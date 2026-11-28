@@ -16,6 +16,8 @@ export interface FakeOptions {
   initialReceived?: number[];
   /** Segura as chamadas PUT até `release()`; útil para provar ordem/concorrência. */
   gate?: boolean;
+  /** PATCH de episódio fica pendente até `releasePatches()` ou até o sinal abortar. */
+  hangPatch?: boolean;
 }
 
 export function episodeFor(id: string, title: string, ext: string): EpisodeDTO {
@@ -37,6 +39,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let maxInFlight = 0;
   let waiting: Array<() => void> = [];
   let gateOpen = !opts.gate;
+  let hangPatch = !!opts.hangPatch;
+  let patchWaiting: Array<() => void> = [];
   let lost: 'lost-504' | 'lost-network' | null = null;
 
   const json = (status: number, data?: unknown) =>
@@ -64,6 +68,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
     const ep = path.match(/^\/api\/episodes\/([^/]+)$/);
     if (method === 'PATCH' && ep) {
+      if (hangPatch) {
+        await new Promise<void>((resolve, reject) => {
+          patchWaiting.push(resolve);
+          signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+      }
       const cur = episodes.get(ep[1]!);
       if (!cur) return json(404, { error: 'not_found' });
       // como a API real: o tema pode mudar em qualquer estado (inclusive 'processing')
@@ -141,6 +151,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
     calls,
     uploads,
     episodes,
+    hold() {
+      hangPatch = true;
+    },
+    releasePatches() {
+      hangPatch = false;
+      const w = patchWaiting;
+      patchWaiting = [];
+      w.forEach((r) => r());
+    },
     patches: () => calls.filter((c) => c.method === 'PATCH'),
     release() {
       gateOpen = true;
