@@ -253,6 +253,77 @@ describe.each([
     expect(await s.dl.list()).toEqual([]);
   });
 
+  it('streaming: o cache.put começa antes do corpo terminar (o arquivo não é juntado na memória do JS)', async () => {
+    let release!: () => void;
+    const gated = new Promise<void>((r) => (release = r));
+    let delivered = 0;
+    const s = make(() =>
+      streamResponse(splitChunks(bytesOf(1000), 100), {
+        headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': '1000' },
+        gate: async (i) => {
+          delivered = i;
+          if (i === 5) await gated;
+        },
+      }),
+    );
+    let putStartedAt = -1;
+    audioCache(s).onPut = () => {
+      putStartedAt = delivered;
+    };
+    const progress: number[] = [];
+    const p = s.dl.download(ep('ep-1'), (r) => progress.push(r));
+    for (let i = 0; i < 200 && delivered < 5; i++) await new Promise((r) => setTimeout(r, 1));
+    expect(putStartedAt).toBeGreaterThanOrEqual(0);
+    expect(putStartedAt).toBeLessThan(5); // o put já estava consumindo, faltando metade do arquivo
+    expect(audioCache(s).paths()).toEqual([]); // nada visível até o fim
+    release();
+    await p;
+    expect(audioCache(s).paths()).toEqual([audioPath('ep-1')]);
+    expect((await audioCache(s).match(audioPath('ep-1')))!.headers.get('Content-Length')).toBe('1000');
+    expect((await s.dl.list())[0]!.bytes).toBe(1000);
+    expect(progress.at(-1)).toBe(1000);
+    expect(progress).toEqual([...progress].sort((a, b) => a - b));
+  });
+
+  it('streaming: corpo maior que o Content-Length rejeita e não deixa nada', async () => {
+    const s = make(() =>
+      streamResponse(splitChunks(bytesOf(1200), 100), { headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': '1000' } }),
+    );
+    await expect(s.dl.download(ep('ep-1'))).rejects.toThrow(/interrompido/);
+    expect(audioCache(s).paths()).toEqual([]);
+    expect(await s.dl.list()).toEqual([]);
+  });
+
+  it('streaming: abortar com o corpo parado rejeita com AbortError e não deixa rastro', async () => {
+    const s = make(() =>
+      streamResponse(splitChunks(bytesOf(1000), 100), {
+        headers: { 'Content-Length': '1000' },
+        gate: async (i) => {
+          if (i === 3) await new Promise<void>(() => undefined); // rede travada
+        },
+      }),
+    );
+    const ac = new AbortController();
+    const p = s.dl.download(ep('ep-1'), (r) => {
+      if (r >= 200) setTimeout(() => ac.abort(), 5);
+    }, ac.signal);
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    expect(audioCache(s).paths()).toEqual([]);
+    expect(await s.dl.list()).toEqual([]);
+  });
+
+  it('sem TransformStream cai no caminho do Blob e baixa normalmente', async () => {
+    vi.stubGlobal('TransformStream', undefined);
+    try {
+      const s = make();
+      await s.dl.download(ep('ep-1'));
+      expect(audioCache(s).paths()).toEqual([audioPath('ep-1')]);
+      expect((await s.dl.list())[0]!.bytes).toBe(1000);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('o stream quebra no meio: rejeita e não deixa nada', async () => {
     const s = make(() => {
       let i = 0;

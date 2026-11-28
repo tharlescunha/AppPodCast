@@ -201,68 +201,111 @@ export class Downloads {
     const expected = Number.isFinite(lengthHeader) && lengthHeader > 0 ? lengthHeader : null;
     const total = expected ?? ep.sizeBytes;
 
-    let blob: Blob;
-    let received = 0;
-    if (!res.body) {
-      blob = await res.blob();
-      received = blob.size;
-      onProgress?.(received, total);
-    } else {
-      const reader = res.body.getReader();
-      const onAbort = () => void reader.cancel().catch(() => undefined);
-      signal?.addEventListener('abort', onAbort, { once: true });
-      const chunks: Uint8Array[] = [];
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (signal?.aborted) throw abortError();
-          if (done) break;
-          chunks.push(value);
-          received += value.byteLength;
-          onProgress?.(received, total);
-        }
-      } catch (e) {
-        throw signal?.aborted ? abortError() : e;
-      } finally {
-        signal?.removeEventListener('abort', onAbort);
-      }
-      // o Blob deixa o navegador guardar os pedaços em disco; `chunks` é solto logo em seguida
-      blob = new Blob(chunks as BlobPart[], { type });
-      chunks.length = 0;
-    }
-
+    const interrupted = () => new DownloadError('O download foi interrompido antes de terminar.');
     // Com Content-Encoding o Content-Length é o do corpo codificado e não confere com os bytes lidos.
     const encoded = res.headers.has('Content-Encoding');
-    if (received === 0 || (expected !== null && !encoded && received !== expected)) {
-      throw new DownloadError('O download foi interrompido antes de terminar.');
-    }
-    if (cancelled()) throw abortError();
-
-    const headers: Record<string, string> = {
-      'Content-Type': type,
-      'Content-Length': String(blob.size),
-      'Accept-Ranges': 'bytes',
-    };
     const etag = res.headers.get('ETag');
+    const headers: Record<string, string> = { 'Content-Type': type, 'Accept-Ranges': 'bytes' };
     if (etag) headers.ETag = etag;
 
+    let bytes = 0;
+    const canStream =
+      res.body !== null &&
+      expected !== null &&
+      !encoded &&
+      typeof TransformStream !== 'undefined' &&
+      typeof res.body.pipeThrough === 'function';
+
+    if (canStream) {
+      // Corpo em streaming direto para o Cache Storage: o navegador grava em disco conforme chega,
+      // sem juntar o arquivo na memória do JS (um áudio de 150-300 MB derrubaria o iOS).
+      // O contador confere o tamanho e dá erro no fim se não bater: o put rejeita e nada é gravado.
+      let received = 0;
+      const counting = new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          if (cancelled()) throw abortError();
+          received += chunk.byteLength;
+          if (received > expected) throw interrupted();
+          onProgress?.(received, total);
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (received === 0 || received !== expected) throw interrupted();
+        },
+      });
+      headers['Content-Length'] = String(expected);
+      const cache = await this.openCache(this.cacheName);
+      if (cancelled()) {
+        void res.body!.cancel().catch(() => undefined);
+        throw abortError();
+      }
+      try {
+        const body = res.body!.pipeThrough(counting, signal ? { signal } : undefined);
+        await cache.put(url, new Response(body, { headers }));
+      } catch (e) {
+        await cache.delete(url).catch(() => undefined); // nada pela metade
+        throw signal?.aborted ? abortError() : e;
+      }
+      bytes = received;
+      if (cancelled()) {
+        // removido (ou cancelado) durante o put: não deixa arquivo nem linha
+        await cache.delete(url).catch(() => undefined);
+        throw abortError();
+      }
+    } else {
+      // Sem streaming possível (sem Content-Length confiável, corpo codificado ou navegador sem
+      // TransformStream): junta num Blob (o navegador o guarda em disco) e grava no fim.
+      let blob: Blob;
+      let received = 0;
+      if (!res.body) {
+        blob = await res.blob();
+        received = blob.size;
+        onProgress?.(received, total);
+      } else {
+        const reader = res.body.getReader();
+        const onAbort = () => void reader.cancel().catch(() => undefined);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        const chunks: Uint8Array[] = [];
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (signal?.aborted) throw abortError();
+            if (done) break;
+            chunks.push(value);
+            received += value.byteLength;
+            onProgress?.(received, total);
+          }
+        } catch (e) {
+          throw signal?.aborted ? abortError() : e;
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+        }
+        // o Blob deixa o navegador guardar os pedaços em disco; `chunks` é solto logo em seguida
+        blob = new Blob(chunks as BlobPart[], { type });
+        chunks.length = 0;
+      }
+      if (received === 0 || (expected !== null && !encoded && received !== expected)) throw interrupted();
+      if (cancelled()) throw abortError();
+      headers['Content-Length'] = String(blob.size);
+      const cache = await this.openCache(this.cacheName);
+      if (cancelled()) throw abortError();
+      try {
+        await cache.put(url, new Response(blob, { headers }));
+      } catch (e) {
+        await cache.delete(url).catch(() => undefined); // cota estourada pode deixar meia entrada
+        throw e;
+      }
+      bytes = blob.size;
+      if (cancelled()) {
+        await cache.delete(url).catch(() => undefined);
+        throw abortError();
+      }
+    }
     const cache = await this.openCache(this.cacheName);
-    if (cancelled()) throw abortError();
-    try {
-      await cache.put(url, new Response(blob, { headers }));
-    } catch (e) {
-      await cache.delete(url).catch(() => undefined); // cota estourada pode deixar meia entrada
-      throw e;
-    }
-    if (cancelled()) {
-      // removido (ou cancelado) durante o put: não deixa arquivo nem linha
-      await cache.delete(url).catch(() => undefined);
-      throw abortError();
-    }
     const row: DownloadedEpisode = {
       id: ep.id,
       version: ep.audioVersion,
-      bytes: blob.size,
+      bytes,
       episode: ep,
       downloadedAt: Date.now(),
     };
