@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import { UploadQueue, type QueueItem } from './queue';
+import { createFakeServer, fileOf } from './fakeServer';
+
+const noSleep = () => Promise.resolve();
+const FINAL = ['done', 'error', 'canceled'];
+
+function setup(opts: Parameters<typeof createFakeServer>[0] = { partSize: 4 }) {
+  const srv = createFakeServer(opts);
+  const q = new UploadQueue({ fetch: srv.fetch, sleep: noSleep });
+  const history: QueueItem[][] = [];
+  q.onChange((items) => history.push(items));
+  /** Resolve quando todos os itens estiverem em estado final. */
+  const settled = () =>
+    new Promise<QueueItem[]>((resolve) => {
+      const check = (items: QueueItem[]) => {
+        if (items.length && items.every((i) => FINAL.includes(i.status))) {
+          off();
+          resolve(items);
+        }
+      };
+      const off = q.onChange(check);
+      check(q.getItems());
+    });
+  return { srv, q, history, settled };
+}
+
+describe('UploadQueue', () => {
+  it('processa em ordem e marca concluídos com o episódio', async () => {
+    const { q, settled } = setup();
+    q.add([fileOf('a.mp3', 8), fileOf('b.wav', 4)]);
+    const items = await settled();
+    expect(items.map((i) => [i.name, i.status])).toEqual([
+      ['a.mp3', 'done'],
+      ['b.wav', 'done'],
+    ]);
+    expect(items[0]!.sentBytes).toBe(8);
+    expect(items[0]!.size).toBe(8);
+    expect(items[0]!.episode?.state).toBe('draft');
+    expect(items[1]!.episode?.state).toBe('processing');
+  });
+
+  it('um arquivo por vez: nunca dois ativos, na ordem de inserção', async () => {
+    const { q, history, settled } = setup();
+    q.add([fileOf('a.mp3', 8), fileOf('b.mp3', 8), fileOf('c.mp3', 8)]);
+    await settled();
+    for (const snap of history) {
+      expect(snap.filter((i) => i.status === 'uploading').length).toBeLessThanOrEqual(1);
+    }
+    const started = history.map((s) => s.find((i) => i.status === 'uploading')?.name).filter(Boolean);
+    expect([...new Set(started)]).toEqual(['a.mp3', 'b.mp3', 'c.mp3']);
+  });
+
+  it('falha de um item não impede o próximo', async () => {
+    const { q, settled } = setup({ partSize: 4, failures: { 'PUT /api/uploads/:id/parts/0': [422] } });
+    q.add([fileOf('ruim.mp3', 4), fileOf('bom.mp3', 4)]);
+    const items = await settled();
+    expect(items[0]!.status).toBe('error');
+    expect(items[0]!.error).toBeTruthy();
+    expect(items[1]!.status).toBe('done');
+  });
+
+  it('arquivo inválido (vazio) vira erro em português e a fila segue', async () => {
+    const { q, settled } = setup();
+    q.add([fileOf('vazio.mp3', 0), fileOf('ok.mp3', 4)]);
+    const items = await settled();
+    expect(items[0]).toMatchObject({ status: 'error', error: 'O arquivo está vazio.' });
+    expect(items[1]!.status).toBe('done');
+  });
+
+  it('retry retoma com o mesmo uploadId (sem novo POST /api/uploads)', async () => {
+    const { q, srv, settled } = setup({
+      partSize: 4,
+      failures: { 'PUT /api/uploads/:id/parts/1': [500, 500, 500] },
+    });
+    q.add([fileOf('a.mp3', 12)]);
+    const first = await settled();
+    expect(first[0]!.status).toBe('error');
+    const partsBefore = srv.puts(0).length;
+    q.retry(first[0]!.id);
+    const second = await settled();
+    expect(second[0]!.status).toBe('done');
+    expect(srv.count('POST', '/api/uploads')).toBe(1);
+    expect(srv.puts(0).length).toBe(partsBefore); // parte 0 não foi reenviada
+    expect(second[0]!.error).toBeUndefined();
+  });
+
+  it('retry com upload sumido (GET 404) começa um novo', async () => {
+    const { q, srv, settled } = setup({
+      partSize: 4,
+      failures: { 'PUT /api/uploads/:id/parts/1': [500, 500, 500] },
+    });
+    q.add([fileOf('a.mp3', 8)]);
+    const first = await settled();
+    srv.uploads.clear(); // o servidor descartou o upload
+    q.retry(first[0]!.id);
+    const second = await settled();
+    expect(second[0]!.status).toBe('done');
+    expect(srv.count('POST', '/api/uploads')).toBe(2);
+  });
+
+  it('cancela item em espera e item enviando', async () => {
+    const { q, srv, settled } = setup({ partSize: 4, gate: true });
+    q.add([fileOf('a.mp3', 8), fileOf('b.mp3', 8)]);
+    await new Promise((r) => setTimeout(r, 20));
+    const [a, b] = q.getItems();
+    expect(a!.status).toBe('uploading');
+    expect(b!.status).toBe('waiting');
+    q.cancel(b!.id);
+    q.cancel(a!.id);
+    srv.release();
+    const items = await settled();
+    expect(items.map((i) => i.status)).toEqual(['canceled', 'canceled']);
+    expect(srv.count('DELETE', '/api/uploads/up1')).toBe(1);
+    expect(srv.count('POST', '/api/uploads')).toBe(1);
+  });
+
+  it('remove e clearFinished (erros permanecem para tentar de novo)', async () => {
+    const { q, settled } = setup({ partSize: 4, failures: { 'POST /api/uploads': [415] } });
+    q.add([fileOf('a.mp3', 4), fileOf('b.mp3', 4)]);
+    const items = await settled();
+    expect(items.map((i) => i.status)).toEqual(['error', 'done']);
+    q.clearFinished();
+    expect(q.getItems().map((i) => i.name)).toEqual(['a.mp3']);
+    q.remove(q.getItems()[0]!.id);
+    expect(q.getItems()).toEqual([]);
+  });
+
+  it('onChange devolve função que cancela a inscrição', async () => {
+    const { q } = setup();
+    let n = 0;
+    const off = q.onChange(() => n++);
+    q.add([fileOf('a.mp3', 4)]);
+    off();
+    const seen = n;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(n).toBe(seen);
+  });
+});
