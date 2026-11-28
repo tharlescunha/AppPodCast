@@ -5,11 +5,16 @@ import { ApiError, createTopic } from '../api';
 import { sortTopics } from '../topics';
 
 const NEW = '__new__';
+const PICK = '__pick__';
 
 interface Props {
-  /** Id do tema escolhido; null = "Sem tema". */
-  value: string | null;
+  /** Id do tema escolhido; null = "Sem tema"; undefined (só com `placeholder`) = nada escolhido. */
+  value: string | null | undefined;
   onChange: (topicId: string | null) => void;
+  /** Se informado, a 1ª opção (desabilitada) é este texto e `value` pode ser undefined. */
+  placeholder?: string;
+  /** Avisa quando a criação inline de tema abre/fecha (o pai pode travar ações enquanto isso). */
+  onCreatingChange?: (creating: boolean) => void;
   topics: TopicDTO[];
   /** Chamado com o tema recém-criado (o pai o acrescenta à lista); em seguida onChange o seleciona. */
   onTopicCreated: (topic: TopicDTO) => void;
@@ -40,6 +45,8 @@ export function TopicSelect({
   onTopicCreated,
   label,
   hideLabel,
+  placeholder,
+  onCreatingChange,
   loading,
   loadError,
   onRetry,
@@ -55,9 +62,13 @@ export function TopicSelect({
   const [busy, setBusy] = useState(false);
   const select = useRef<HTMLSelectElement>(null);
   const sorted = useMemo(() => sortTopics(topics), [topics]);
+  const setCreatingState = (v: boolean) => {
+    setCreating(v);
+    onCreatingChange?.(v);
+  };
 
   function cancel() {
-    setCreating(false);
+    setCreatingState(false);
     setName('');
     setError(null);
     select.current?.focus();
@@ -79,7 +90,7 @@ export function TopicSelect({
       const topic = await createTopic({ name: trimmed });
       onTopicCreated(topic);
       onChange(topic.id);
-      setCreating(false);
+      setCreatingState(false);
       setName('');
       select.current?.focus();
     } catch (err) {
@@ -107,18 +118,23 @@ export function TopicSelect({
       <select
         id={selectId}
         ref={select}
-        value={creating ? NEW : (value ?? '')}
+        value={creating ? NEW : value === undefined ? PICK : (value ?? '')}
         disabled={disabled || loading}
         onChange={(e) => {
           if (e.target.value === NEW) {
-            setCreating(true);
+            setCreatingState(true);
             setError(null);
           } else {
-            setCreating(false);
+            setCreatingState(false);
             onChange(e.target.value || null);
           }
         }}
       >
+        {placeholder !== undefined && (
+          <option value={PICK} disabled>
+            {placeholder}
+          </option>
+        )}
         <option value="">{loading ? 'Carregando temas…' : 'Sem tema'}</option>
         {sorted.map((t) => (
           <option key={t.id} value={t.id}>

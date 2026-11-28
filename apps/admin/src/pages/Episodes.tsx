@@ -2,7 +2,7 @@ import type { EpisodeDTO, EpisodeState, ListenStatus } from '@appodcast/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, deleteEpisode, listEpisodes, retryEpisode, updateEpisode } from '../api';
-import { bulkMoveToTopic } from '../bulk';
+import { bulkMoveToTopic, moveDecision } from '../bulk';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CoverImage } from '../components/CoverImage';
 import { StatusBadge } from '../components/StatusBadge';
@@ -17,7 +17,10 @@ export function Episodes() {
   const [items, setItems] = useState<EpisodeDTO[] | null>(null);
   const { topics, loading: topicsLoading, error: topicsError, reload: reloadTopics, add: addTopic } = useTopics();
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [target, setTarget] = useState<string | null>(null);
+  // undefined = ainda não escolheu (Mover desabilitado); null = "Sem tema" (pede confirmação)
+  const [target, setTarget] = useState<string | null | undefined>(undefined);
+  const [creatingTopic, setCreatingTopic] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [progress, setProgress] = useState<[number, number] | null>(null);
   const [summary, setSummary] = useState<{ ok: number; failed: { id: string; title: string; message: string }[] } | null>(null);
   const [q, setQ] = useState('');
@@ -85,13 +88,27 @@ export function Episodes() {
     setSelected(allSelected ? new Set() : new Set(shown.map((e) => e.id)));
   }
 
-  async function move() {
+  // a barra some sem seleção e leva junto a criação inline de tema: não deixa o estado preso
+  useEffect(() => {
+    if (selectedShown.length === 0) setCreatingTopic(false);
+  }, [selectedShown.length]);
+
+  function onMoveClick() {
+    const d = moveDecision(target, selectedShown.length, creatingTopic);
+    if (progress || d.kind === 'disabled') return;
+    if (d.kind === 'confirm-remove') setConfirmRemove(d.message);
+    else void move(d.topicId);
+  }
+
+  async function move(destination: string | null) {
     const ids = selectedShown;
     if (ids.length === 0 || progress) return;
+    setConfirmRemove(null);
     setSummary(null);
     const titles = new Map((items ?? []).map((e) => [e.id, e.title]));
-    const r = await bulkMoveToTopic(ids, target, { updateEpisode }, (d, t) => setProgress([d, t]));
+    const r = await bulkMoveToTopic(ids, destination, { updateEpisode }, (d, t) => setProgress([d, t]));
     setProgress(null);
+    setTarget(undefined); // a próxima movimentação exige escolher o tema de novo
     const byId = new Map(r.updated.map((e) => [e.id, e]));
     setItems((cur) => cur?.map((x) => byId.get(x.id) ?? x) ?? cur);
     void load(); // com filtro por tema, quem saiu dele deixa a lista
@@ -296,6 +313,8 @@ export function Episodes() {
             hideLabel
             value={target}
             onChange={setTarget}
+            placeholder="Escolha o tema…"
+            onCreatingChange={setCreatingTopic}
             topics={topics}
             onTopicCreated={addTopic}
             loading={topicsLoading}
@@ -303,13 +322,28 @@ export function Episodes() {
             onRetry={reloadTopics}
             disabled={progress !== null}
           />
-          <button className="btn btn-primary" disabled={progress !== null} onClick={() => void move()}>
+          <button
+            className="btn btn-primary"
+            disabled={progress !== null || moveDecision(target, selectedShown.length, creatingTopic).kind === 'disabled'}
+            onClick={onMoveClick}
+          >
             {progress ? `Movendo ${Math.min(progress[0] + 1, progress[1])} de ${progress[1]}…` : 'Mover'}
           </button>
           <button className="btn btn-ghost" disabled={progress !== null} onClick={() => setSelected(new Set())}>
             Limpar seleção
           </button>
         </div>
+      )}
+
+      {confirmRemove && (
+        <ConfirmDialog
+          title="Remover o tema?"
+          confirmLabel="Remover tema"
+          onConfirm={() => void move(null)}
+          onCancel={() => setConfirmRemove(null)}
+        >
+          <p>{confirmRemove}</p>
+        </ConfirmDialog>
       )}
 
       {toDelete && (

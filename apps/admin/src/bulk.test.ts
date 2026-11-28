@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bulkMoveToTopic } from './bulk';
+import { bulkMoveToTopic, moveDecision } from './bulk';
 
 describe('bulkMoveToTopic', () => {
   it('move em sequência, na ordem dos ids', async () => {
@@ -77,5 +77,35 @@ describe('bulkMoveToTopic', () => {
       },
     });
     expect(r).toEqual({ ok: [], failed: [], updated: [] });
+  });
+});
+
+describe('moveDecision', () => {
+  it('sem escolha (undefined): Mover fica desabilitado', () => {
+    expect(moveDecision(undefined, 3, false)).toEqual({ kind: 'disabled' });
+  });
+
+  it('sem seleção: desabilitado', () => {
+    expect(moveDecision('t1', 0, false)).toEqual({ kind: 'disabled' });
+  });
+
+  it('criação de tema aberta: desabilitado, mesmo com tema anterior escolhido', () => {
+    expect(moveDecision('t1', 3, true)).toEqual({ kind: 'disabled' });
+    expect(moveDecision(null, 3, true)).toEqual({ kind: 'disabled' });
+  });
+
+  it('tema escolhido: move direto', () => {
+    expect(moveDecision('t1', 3, false)).toEqual({ kind: 'move', topicId: 't1' });
+  });
+
+  it('"Sem tema" (null) é escolha explícita e pede confirmação com a contagem', () => {
+    expect(moveDecision(null, 1, false)).toEqual({
+      kind: 'confirm-remove',
+      message: 'Remover o tema de 1 episódio?',
+    });
+    expect(moveDecision(null, 4, false)).toEqual({
+      kind: 'confirm-remove',
+      message: 'Remover o tema de 4 episódios?',
+    });
   });
 });
