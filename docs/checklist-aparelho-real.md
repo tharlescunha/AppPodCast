@@ -68,6 +68,12 @@ Preparação: tenha 3 episódios publicados no mesmo tema (um deles com mais de 
 - [ ] **3.5 Sincronizar com outro aparelho.** Ouça 1 min no celular; abra o app no outro aparelho (ou no navegador do computador).
   Esperado: o episódio aparece "Em andamento" na posição do celular.
   Observado: ______________________________________________
+- [ ] **3.6 RISCO: retomar a quente entre aparelhos.** No celular A, ouça um episódio até ~10 min, pause e bloqueie a tela (o app fica em segundo plano, NÃO feche). No aparelho B, avance o mesmo episódio até ~30 min e pause. Volte ao celular A, desbloqueie e toque em play no mini-player (ou em Continuar na Início).
+  Esperado: continua a partir de ~30 min (a posição do B), não dos 10 min; depois de uns segundos, abra o B e confirme que a posição não voltou para trás.
+  Observado: ______________________________________________
+- [ ] **3.7 Marcar não ouvido, ouvir de novo, fechar e abrir.** Em um episódio já ouvido, toque em "Marcar como não ouvido" (teste também com o modo avião ligado e depois desligado). Toque em Reproduzir, ouça até ~5 min, feche o app por completo e abra de novo.
+  Esperado: o status muda na hora (mesmo sem rede) e vira "Em andamento"; ao reabrir, continua dos ~5 min (não do zero); o painel/outro aparelho mostra "Em andamento". Um episódio ouvido até o fim e tocado de novo recomeça do início.
+  Observado: ______________________________________________
 
 ## 4. Avanço automático e soneca
 
@@ -103,6 +109,10 @@ Preparação: tenha 3 episódios publicados no mesmo tema (um deles com mais de 
   Observado: ______________________________________________
 - [ ] **5.8 Início offline.** Sem rede, abra Início.
   Esperado: aparece "Você está sem conexão. Veja seus downloads."
+  Observado: ______________________________________________
+
+- [ ] **5.9 RISCO iOS: download grande na memória.** No iPhone, baixe um episódio com mais de 100 MB (de preferência 150 a 300 MB) com outros apps abertos e com o app em primeiro plano até o fim.
+  Esperado: o download termina sem o Safari recarregar a página sozinho; "Baixado" aparece e o episódio toca offline. O download agora grava em streaming no cache (não junta o arquivo na memória); se a página recarregar no meio, anote o tamanho e a hora.
   Observado: ______________________________________________
 
 ## 6. Upload pelo túnel
