@@ -199,9 +199,10 @@ describe('uploadFile', () => {
     await expect(
       uploadFile(file, deps, { onProgress: noop, onSession: (s) => sessions.push(s) }),
     ).rejects.toBeInstanceOf(UploadError);
-    expect(sessions).toEqual([{ uploadId: 'up1', partSize: 4 }]);
+    expect(sessions[0]).toEqual({ uploadId: 'up1', partSize: 4 });
+    expect(sessions.at(-1)).toMatchObject({ uploadId: 'up1', completeAmbiguous: true }); // 500 é ambíguo
     const putsBefore = srv.puts().length;
-    const ep = await uploadFile(file, deps, { onProgress: noop, resume: sessions[0] });
+    const ep = await uploadFile(file, deps, { onProgress: noop, resume: sessions.at(-1) });
     expect(ep.id).toBe('ep-up1');
     expect(srv.count('POST', '/api/uploads')).toBe(1);
     expect(srv.puts().length).toBe(putsBefore);
@@ -219,5 +220,74 @@ describe('uploadFile', () => {
     expect(srv.count('POST', '/api/uploads')).toBe(1);
     expect(sessions[0]!.uploadId).toBe('up1');
     expect(ep.id).toBe('ep-up1');
+  });
+
+  describe('conclusão com resposta perdida', () => {
+    const deps = (srv: ReturnType<typeof createFakeServer>) => ({ fetch: srv.fetch, sleep: noSleep });
+
+    it('complete perde a resposta (504) e a retentativa dá 404: não duplica, erro "não confirmado"', async () => {
+      const srv = createFakeServer({
+        partSize: 4,
+        failures: { 'POST /api/uploads/:id/complete': ['lost-504'] },
+      });
+      const sessions: Array<{ uploadId: string; completeAmbiguous?: boolean }> = [];
+      const err = await uploadFile(fileOf('a.mp3', 8), deps(srv), {
+        onProgress: noop,
+        onSession: (s) => sessions.push(s),
+      }).catch((e) => e);
+      expect(err).toBeInstanceOf(UploadError);
+      expect(err.unconfirmed).toBe(true);
+      expect(err.message).toMatch(/Confira a lista de episódios/);
+      expect(srv.count('POST', '/api/uploads')).toBe(1);
+      expect(sessions.at(-1)).toMatchObject({ uploadId: 'up1', completeAmbiguous: true });
+
+      // retomada com a sessão marcada: GET 404 -> não começa outro upload
+      const again = await uploadFile(fileOf('a.mp3', 8), deps(srv), {
+        onProgress: noop,
+        resume: sessions.at(-1) as { uploadId: string; partSize: number },
+      }).catch((e) => e);
+      expect(again.unconfirmed).toBe(true);
+      expect(srv.count('POST', '/api/uploads')).toBe(1);
+      expect(srv.puts()).toHaveLength(2);
+    });
+
+    it('erro de rede no complete e sucesso na retentativa interna: um único episódio', async () => {
+      const srv = createFakeServer({
+        partSize: 4,
+        failures: { 'POST /api/uploads/:id/complete': ['network', 503] },
+      });
+      const sleep = vi.fn((_ms: number) => Promise.resolve());
+      const ep = await uploadFile(fileOf('a.mp3', 8), { fetch: srv.fetch, sleep }, { onProgress: noop });
+      expect(ep.id).toBe('ep-up1');
+      expect(srv.count('POST', '/api/uploads/up1/complete')).toBe(3);
+      expect(srv.count('POST', '/api/uploads')).toBe(1);
+      expect(sleep.mock.calls.map((c) => c[0])).toEqual([1000, 3000]);
+    });
+
+    it('complete 409: reenvia as partes que faltam e conclui', async () => {
+      const srv = createFakeServer({ partSize: 4 });
+      const real = srv.fetch;
+      let dropped = false;
+      const wrapped = ((input: RequestInfo | URL, init?: RequestInit) => {
+        if (!dropped && String(input).endsWith('/complete')) {
+          dropped = true;
+          srv.uploads.get('up1')!.parts.delete(1); // o servidor perdeu a parte 1
+        }
+        return real(input, init);
+      }) as typeof fetch;
+      const ep = await uploadFile(fileOf('a.mp3', 10), { fetch: wrapped, sleep: noSleep }, { onProgress: noop });
+      expect(ep.id).toBe('ep-up1');
+      expect(srv.puts(1)).toHaveLength(2);
+      expect(srv.puts(0)).toHaveLength(1);
+      expect(srv.count('POST', '/api/uploads')).toBe(1);
+    });
+
+    it('complete 422: sem retentativa, mostra o motivo do servidor', async () => {
+      const srv = createFakeServer({ partSize: 4, failures: { 'POST /api/uploads/:id/complete': [422] } });
+      const err = await run(fileOf('a.mp3', 4), srv).p.catch((e) => e);
+      expect(err.status).toBe(422);
+      expect(err.unconfirmed).toBe(false);
+      expect(srv.count('POST', '/api/uploads/up1/complete')).toBe(1);
+    });
   });
 });

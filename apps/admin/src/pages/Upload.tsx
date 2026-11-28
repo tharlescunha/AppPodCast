@@ -61,7 +61,13 @@ const Row = memo(function Row({ item }: { item: QueueItem }) {
         {item.status === 'done' && item.episode && (
           <Link className="btn btn-sm" to={`/episodes/${item.episode.id}`}>Editar</Link>
         )}
-        {(item.status === 'error' || item.status === 'canceled') && (
+        {item.status === 'error' && item.unconfirmed && (
+          <>
+            <Link className="btn btn-sm" to="/episodes">Ver episódios</Link>
+            <button className="btn btn-sm" onClick={() => uploadQueue.restart(item.id)}>Reenviar mesmo assim</button>
+          </>
+        )}
+        {((item.status === 'error' && !item.unconfirmed) || item.status === 'canceled') && (
           <button className="btn btn-sm" onClick={() => uploadQueue.retry(item.id)}>Tentar de novo</button>
         )}
         {active && (

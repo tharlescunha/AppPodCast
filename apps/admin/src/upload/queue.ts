@@ -16,6 +16,8 @@ export interface QueueItem {
   sentBytes: number;
   episode?: EpisodeDTO;
   error?: string;
+  /** O envio pode ter sido concluído no servidor: oferecer 'Ver episódios' / 'Reenviar mesmo assim'. */
+  unconfirmed?: boolean;
 }
 
 interface Entry {
@@ -59,9 +61,21 @@ export class UploadQueue {
     void this.pump();
   }
 
+  /** Reenvia do zero (descarta a sessão), mesmo quando a conclusão anterior é incerta. */
+  restart(id: string): void {
+    const e = this.find(id);
+    if (!e || (e.item.status !== 'error' && e.item.status !== 'canceled')) return;
+    e.session = undefined;
+    this.requeue(e);
+  }
+
   retry(id: string): void {
     const e = this.find(id);
     if (!e || (e.item.status !== 'error' && e.item.status !== 'canceled')) return;
+    this.requeue(e);
+  }
+
+  private requeue(e: Entry): void {
     e.item = { id: e.item.id, name: e.item.name, size: e.item.size, status: 'waiting', sentBytes: 0 };
     this.emit();
     void this.pump();
@@ -125,7 +139,7 @@ export class UploadQueue {
   private async run(e: Entry): Promise<void> {
     const controller = new AbortController();
     e.controller = controller;
-    this.patch(e, { status: 'uploading', sentBytes: 0, error: undefined });
+    this.patch(e, { status: 'uploading', sentBytes: 0, error: undefined, unconfirmed: undefined });
     try {
       const episode = await uploadFile(e.file, this.deps, {
         signal: controller.signal,
@@ -143,9 +157,10 @@ export class UploadQueue {
         this.patch(e, { status: 'canceled' });
       } else {
         const status = (err as { status?: number }).status;
-        if (status !== undefined && DEAD_STATUS.has(status)) e.session = undefined;
+        const unconfirmed = (err as { unconfirmed?: boolean }).unconfirmed === true;
+        if (!unconfirmed && status !== undefined && DEAD_STATUS.has(status)) e.session = undefined;
         const message = err instanceof Error && err.message ? err.message : 'Falha no envio.';
-        this.patch(e, { status: 'error', error: message });
+        this.patch(e, { status: 'error', error: message, unconfirmed: unconfirmed || undefined });
       }
     } finally {
       e.controller = undefined;

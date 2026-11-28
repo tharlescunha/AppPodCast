@@ -136,4 +136,41 @@ describe('UploadQueue', () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(n).toBe(seen);
   });
+
+  it('conclusão incerta: "tentar de novo" não reenvia; "reenviar mesmo assim" cria um novo upload', async () => {
+    const { q, srv, settled } = setup({
+      partSize: 4,
+      failures: { 'POST /api/uploads/:id/complete': ['lost-504'] },
+    });
+    q.add([fileOf('a.mp3', 8)]);
+    const first = await settled();
+    expect(first[0]).toMatchObject({ status: 'error', unconfirmed: true });
+    expect(first[0]!.error).toMatch(/Confira a lista de episódios/);
+    expect(srv.count('POST', '/api/uploads')).toBe(1);
+    const putsBefore = srv.puts().length;
+
+    q.retry(first[0]!.id); // continua incerto, sem novo upload nem PUTs
+    const second = await settled();
+    expect(second[0]).toMatchObject({ status: 'error', unconfirmed: true });
+    expect(srv.count('POST', '/api/uploads')).toBe(1);
+    expect(srv.puts().length).toBe(putsBefore);
+
+    q.restart(second[0]!.id);
+    const third = await settled();
+    expect(third[0]).toMatchObject({ status: 'done' });
+    expect(third[0]!.unconfirmed).toBeUndefined();
+    expect(srv.count('POST', '/api/uploads')).toBe(2);
+  });
+
+  it('complete com erro de rede e sucesso interno: um item concluído, um upload', async () => {
+    const { q, srv, settled } = setup({
+      partSize: 4,
+      failures: { 'POST /api/uploads/:id/complete': ['lost-network'] },
+    });
+    q.add([fileOf('a.mp3', 8)]);
+    const items = await settled();
+    // a 2ª tentativa encontra 404 (já concluído): incerto, nunca duplica
+    expect(items[0]!.unconfirmed).toBe(true);
+    expect(srv.count('POST', '/api/uploads')).toBe(1);
+  });
 });

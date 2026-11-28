@@ -11,7 +11,7 @@ export interface Call {
 export interface FakeOptions {
   partSize?: number;
   /** Respostas forçadas por 'MÉTODO caminho' (cada chamada consome o primeiro item). */
-  failures?: Record<string, Array<number | 'network'>>;
+  failures?: Record<string, Array<number | 'network' | 'lost-504' | 'lost-network'>>;
   /** Partes já recebidas informadas pelo GET de status (sobrescreve o que foi enviado). */
   initialReceived?: number[];
   /** Segura as chamadas PUT até `release()`; útil para provar ordem/concorrência. */
@@ -36,6 +36,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let maxInFlight = 0;
   let waiting: Array<() => void> = [];
   let gateOpen = !opts.gate;
+  let lost: 'lost-504' | 'lost-network' | null = null;
 
   const json = (status: number, data?: unknown) =>
     new Response(data === undefined ? null : JSON.stringify(data), {
@@ -55,7 +56,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const key = `${method} ${path.replace(/\/api\/uploads\/[^/]+/, '/api/uploads/:id')}`;
     const forced = failures[key]?.shift();
     if (forced === 'network') throw new TypeError('fetch failed');
-    if (forced !== undefined) return json(forced, { error: 'forced', message: `forçado ${forced}` });
+    if (forced === 'lost-504' || forced === 'lost-network') lost = forced; // executa e perde a resposta
+    else if (forced !== undefined) return json(forced, { error: 'forced', message: `forçado ${forced}` });
 
     if (method === 'POST' && path === '/api/uploads') {
       const { filename, size } = call.json as { filename: string; size: number };
@@ -103,6 +105,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       const ext = up.filename.split('.').pop()!.toLowerCase();
       const title =
         (call.json as { title?: string } | undefined)?.title ?? up.filename.replace(/\.[^.]+$/, '');
+      if (lost === 'lost-network') {
+        lost = null;
+        throw new TypeError('fetch failed');
+      }
+      if (lost === 'lost-504') {
+        lost = null;
+        return json(504, { error: 'gateway_timeout' });
+      }
       return json(200, episodeFor(`ep-${m[1]}`, title, ext));
     }
     return json(404, { error: 'not_found' });

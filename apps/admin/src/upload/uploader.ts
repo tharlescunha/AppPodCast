@@ -7,8 +7,12 @@ const PARALLEL_PARTS = 2;
 const MAX_ATTEMPTS = 3;
 /** Espera antes da 2ª e da 3ª tentativa de uma parte. */
 const BACKOFF_MS = [500, 1500];
+const COMPLETE_ATTEMPTS = 3;
+const COMPLETE_BACKOFF_MS = [1000, 3000];
 
 export class UploadError extends Error {
+  /** `complete` pode ter dado certo no servidor: não reenviar sem o usuário decidir. */
+  unconfirmed = false;
   constructor(
     message: string,
     public status?: number,
@@ -22,6 +26,17 @@ export class UploadError extends Error {
 export interface UploadSession {
   uploadId: string;
   partSize: number;
+  /** `complete` foi tentado e a resposta se perdeu (resultado desconhecido). */
+  completeAmbiguous?: boolean;
+}
+
+function unconfirmedError(): UploadError {
+  const e = new UploadError(
+    'Não foi possível confirmar a conclusão do envio. Confira a lista de episódios antes de reenviar.',
+    404,
+  );
+  e.unconfirmed = true;
+  return e;
 }
 
 export interface UploadDeps {
@@ -105,7 +120,9 @@ export async function uploadFile(file: File, deps: UploadDeps, hooks: UploadHook
       if (res.ok) {
         session = hooks.resume;
         received = new Set(((await res.json()) as { receivedParts: number[] }).receivedParts);
-      } else if (res.status !== 404 && res.status !== 410) {
+      } else if (res.status === 404 || res.status === 410) {
+        if (hooks.resume.completeAmbiguous) throw unconfirmedError();
+      } else {
         throw await errorFrom(res, 'Não foi possível consultar o envio');
       }
     }
@@ -127,77 +144,122 @@ export async function uploadFile(file: File, deps: UploadDeps, hooks: UploadHook
     const partCount = Math.ceil(total / partSize);
     const partBytes = (n: number) => (n < partCount - 1 ? partSize : total - partSize * (partCount - 1));
 
-    let sent = 0;
-    for (const n of received) if (n >= 0 && n < partCount) sent += partBytes(n);
-    hooks.onProgress(sent, total);
+    const pushParts = async (received: Set<number>): Promise<void> => {
+      let sent = 0;
+      for (const n of received) if (n >= 0 && n < partCount) sent += partBytes(n);
+      hooks.onProgress(sent, total);
 
-    // 2. partes que faltam, 2 em paralelo, até 3 tentativas cada
-    const pending: number[] = [];
-    for (let n = 0; n < partCount; n++) if (!received.has(n)) pending.push(n);
+      // 2. partes que faltam, 2 em paralelo, até 3 tentativas cada
+      const pending: number[] = [];
+      for (let n = 0; n < partCount; n++) if (!received.has(n)) pending.push(n);
 
-    const sendPart = async (n: number) => {
-      const start = n * partSize;
-      const body = file.slice(start, start + partBytes(n));
-      for (let attempt = 1; ; attempt++) {
-        if (inner.signal.aborted) throw abortError();
-        let failure: UploadError;
-        const res = await send(`/api/uploads/${uploadId}/parts/${n}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/octet-stream' },
-          body,
-        }).catch((e: unknown) => {
-          if (isAbortError(e)) throw e;
-          return e as UploadError; // falha de rede: retentável
-        });
-        if (res instanceof Response) {
-          if (res.ok) {
-            await res.body?.cancel().catch(() => undefined);
-            sent += partBytes(n);
-            hooks.onProgress(sent, total);
-            return;
-          }
-          failure = await errorFrom(res, `Falha ao enviar a parte ${n + 1} de ${partCount}`);
-          if (!retryable(res.status)) throw failure;
-        } else failure = res;
-        if (attempt >= MAX_ATTEMPTS) throw failure;
-        await sleep(BACKOFF_MS[attempt - 1] ?? BACKOFF_MS.at(-1)!);
-      }
-    };
-
-    let next = 0;
-    const worker = async () => {
-      try {
-        while (next < pending.length) {
+      const sendPart = async (n: number) => {
+        const start = n * partSize;
+        const body = file.slice(start, start + partBytes(n));
+        for (let attempt = 1; ; attempt++) {
           if (inner.signal.aborted) throw abortError();
-          await sendPart(pending[next++]!);
+          let failure: UploadError;
+          const res = await send(`/api/uploads/${uploadId}/parts/${n}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body,
+          }).catch((e: unknown) => {
+            if (isAbortError(e)) throw e;
+            return e as UploadError; // falha de rede: retentável
+          });
+          if (res instanceof Response) {
+            if (res.ok) {
+              await res.body?.cancel().catch(() => undefined);
+              sent += partBytes(n);
+              hooks.onProgress(sent, total);
+              return;
+            }
+            failure = await errorFrom(res, `Falha ao enviar a parte ${n + 1} de ${partCount}`);
+            if (!retryable(res.status)) throw failure;
+          } else failure = res;
+          if (attempt >= MAX_ATTEMPTS) throw failure;
+          await sleep(BACKOFF_MS[attempt - 1] ?? BACKOFF_MS.at(-1)!);
         }
-      } catch (e) {
-        inner.abort(); // não deixa as outras partes seguirem
-        throw e;
-      }
-    };
-    const results = await Promise.allSettled(
-      Array.from({ length: Math.min(PARALLEL_PARTS, pending.length) }, worker),
-    );
-    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-    if (failed) {
-      // prefere o erro real ao AbortError causado pelo cancelamento interno
-      const real = results.find(
-        (r): r is PromiseRejectedResult => r.status === 'rejected' && !isAbortError(r.reason),
-      );
-      throw signal?.aborted ? abortError() : (real ?? failed).reason;
-    }
-    if (signal?.aborted) throw abortError();
+      };
 
-    // 3. conclusão
-    const res = await send(`/api/uploads/${uploadId}/complete`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(hooks.title ? { title: hooks.title } : {}),
-    });
-    if (!res.ok) throw await errorFrom(res, 'Não foi possível concluir o envio');
-    hooks.onProgress(total, total);
-    return (await res.json()) as EpisodeDTO;
+      let next = 0;
+      const worker = async () => {
+        try {
+          while (next < pending.length) {
+            if (inner.signal.aborted) throw abortError();
+            await sendPart(pending[next++]!);
+          }
+        } catch (e) {
+          inner.abort(); // não deixa as outras partes seguirem
+          throw e;
+        }
+      };
+      const results = await Promise.allSettled(
+        Array.from({ length: Math.min(PARALLEL_PARTS, pending.length) }, worker),
+      );
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failed) {
+        // prefere o erro real ao AbortError causado pelo cancelamento interno
+        const real = results.find(
+          (r): r is PromiseRejectedResult => r.status === 'rejected' && !isAbortError(r.reason),
+        );
+        throw signal?.aborted ? abortError() : (real ?? failed).reason;
+      }
+      if (signal?.aborted) throw abortError();
+
+    };
+    await pushParts(received);
+
+    // 3. conclusão: resposta perdida (rede/502/503/504) é ambígua, pois o servidor pode ter
+    // concluído; retenta e, se ainda assim não souber, marca a sessão para a retomada não duplicar
+    let ambiguous = false;
+    let reconciled = false;
+    for (let attempt = 1; ; attempt++) {
+      if (signal?.aborted) throw abortError();
+      let failure: UploadError;
+      let res: Response | undefined;
+      try {
+        res = await send(`/api/uploads/${uploadId}/complete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(hooks.title ? { title: hooks.title } : {}),
+        });
+      } catch (e) {
+        if (isAbortError(e)) throw e;
+        failure = e as UploadError;
+        ambiguous = true;
+      }
+      if (res) {
+        if (res.ok) {
+          hooks.onProgress(total, total);
+          return (await res.json()) as EpisodeDTO;
+        }
+        if (res.status === 404 && ambiguous) {
+          hooks.onSession?.({ uploadId, partSize, completeAmbiguous: true });
+          throw unconfirmedError();
+        }
+        if (res.status === 409 && !reconciled) {
+          // faltam partes no servidor: reenvia só o que falta e conclui de novo
+          reconciled = true;
+          const st = await send(`/api/uploads/${uploadId}`);
+          if (!st.ok) throw await errorFrom(st, 'Não foi possível consultar o envio');
+          await pushParts(new Set(((await st.json()) as { receivedParts: number[] }).receivedParts));
+          attempt--;
+          continue;
+        }
+        failure = await errorFrom(res, 'Não foi possível concluir o envio');
+        if (res.status >= 500) ambiguous = true;
+        if (![502, 503, 504].includes(res.status)) {
+          if (ambiguous) hooks.onSession?.({ uploadId, partSize, completeAmbiguous: true });
+          throw failure;
+        }
+      }
+      if (attempt >= COMPLETE_ATTEMPTS) {
+        hooks.onSession?.({ uploadId, partSize, completeAmbiguous: true });
+        throw failure!;
+      }
+      await sleep(COMPLETE_BACKOFF_MS[attempt - 1] ?? COMPLETE_BACKOFF_MS.at(-1)!);
+    }
   } catch (e) {
     if (signal?.aborted && session) {
       // melhor esforço: libera o espaço no servidor
