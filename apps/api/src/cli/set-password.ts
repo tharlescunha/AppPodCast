@@ -6,7 +6,7 @@ import { sessions, users } from '../db/schema.js';
 
 const novaSenha = process.argv[2];
 if (!novaSenha) {
-  console.error('Uso: npm run set-password -w apps/api -- <novaSenha>');
+  console.error('Uso: npm run set-password -- <novaSenha>  (em apps/api; no Docker: docker compose exec api npm run set-password -- <novaSenha>)');
   process.exit(1);
 }
 
