@@ -78,7 +78,8 @@ $DC up -d --wait postgres >/dev/null || die_stopped 'postgres nao subiu'
 echo '- restaurando o banco...'
 # shellcheck disable=SC2086
 gzip -dc "$SRC/db.sql.gz" | $DC exec -T postgres psql -U podcast -d podcast -q \
-  -v ON_ERROR_STOP=1 --single-transaction -f - >/dev/null \n  || die_stopped 'falha ao restaurar o banco (a restauracao do banco e uma transacao unica: nada do banco foi alterado; a midia ainda nao foi tocada)'
+  -v ON_ERROR_STOP=1 --single-transaction -f - >/dev/null \
+  || die_stopped 'falha ao restaurar o banco (a restauracao do banco e uma transacao unica: nada do banco foi alterado; a midia ainda nao foi tocada)'
 
 echo '- restaurando a midia...'
 # shellcheck disable=SC2086
