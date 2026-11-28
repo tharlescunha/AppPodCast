@@ -101,9 +101,11 @@ export function resolveDatabaseUrl(e: {
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
-    const detalhes = parsed.error.issues
-      .map((i) => `${i.path.join('.')}: ${i.message}`)
-      .join('; ');
+    const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+    if (!env.DATABASE_URL?.trim() && !env.POSTGRES_PASSWORD) {
+      issues.unshift('DATABASE_URL: informe DATABASE_URL ou POSTGRES_PASSWORD');
+    }
+    const detalhes = issues.join('; ');
     throw new Error(`Configuração inválida (variáveis de ambiente): ${detalhes}`);
   }
   const e = parsed.data;
