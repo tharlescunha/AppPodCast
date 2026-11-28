@@ -421,3 +421,24 @@ e2e/smoke.spec.ts
 - **Cobertura do spec:** seções 2/10/11 (painel e PWA) → Tasks 11–16; 7 (arquitetura) → 10; 8 (dados) → 2; 9 (API) → 3–9; 12 (segurança) → 3; 13 (operação) → 10 e 17; 14 (testes) → cada task + 17; 15 (riscos: iOS, Range em SW, túnel, conversão) → 7, 12, 16, 17; decisões da seção 16 (rede local, WAV, offline, conflito, rascunho/tema, usuário único, backup, e2e local) → Global Constraints e Tasks 3, 6, 8, 9, 15, 16, 17.
 - **Consistência de tipos:** `EpisodeDTO`, `ProgressDTO`, `PART_SIZE`, `COMPLETE_RATIO` vêm só de `@appodcast/shared`; `probeAudio` (Task 6) é reutilizado na Task 8; `ProgressSync.resume` (Task 14) é consumido na Task 15; `audioVersion` (Task 6/8) é a chave de cache da Task 16.
 - **Lacunas conhecidas:** nenhuma. Pontos só validáveis em aparelho real (Safari/Range, controles do carro, evicção do iOS) estão no checklist da Task 17.
+
+---
+
+### Task 18: Painel — escolher o tema no envio e mover episódios em lote
+
+> Adicionada em 2026-11-28 a pedido do dono ("grupos de podcast": política, agronomia… cada um com vários episódios). Os temas já existem (Tasks 4, 11, 13); falta o fluxo de subir uma leva já dentro do tema certo.
+
+**Files:**
+- Modify: `apps/admin/src/upload/queue.ts`, `apps/admin/src/pages/Upload.tsx`, `apps/admin/src/pages/Episodes.tsx`, `apps/admin/src/api.ts` (só se faltar algo)
+- Create: `apps/admin/src/components/TopicSelect.tsx`, `apps/admin/src/bulk.ts`
+- Test: `apps/admin/src/upload/queue.test.ts` (estender), `apps/admin/src/bulk.test.ts`
+
+**Interfaces:**
+- Consumes: `UploadQueue` (Task 12), `api.listTopics/createTopic/updateEpisode` (Task 11), `PATCH /api/episodes/:id { topicId }` (Task 5).
+- Produces: `UploadQueue.add(files: File[], opts?: { topicId?: string | null }): void` — cada item guarda o `topicId` escolhido NO MOMENTO de adicionar; `QueueItem` ganha `topicId?: string | null` e `topicWarning?: string`; `applyTopic(id)` reaplica o tema de um item concluído cujo PATCH falhou. `bulkMoveToTopic(ids: string[], topicId: string | null, deps: { updateEpisode }): Promise<{ ok: string[]; failed: { id: string; message: string }[] }>` em `src/bulk.ts`.
+
+- [ ] **Step 1: Testes que falham** — na fila: arquivo adicionado com `topicId: 'T1'` → depois do `complete` é chamado `PATCH /api/episodes/<id>` com `{ topicId: 'T1' }` (uma vez); dois lotes com temas diferentes mantêm cada um o seu; sem tema → nenhum PATCH; PATCH falha (500/rede) → item `done` com `topicWarning` em pt-BR e o episódio continua na lista; `applyTopic` reaplica com sucesso e limpa o aviso; wav/flac (episódio `processing`) também recebe o PATCH de `topicId` (a API permite editar tema em qualquer estado — verificar na rota; se não permitir, aplicar quando sair de `processing` e documentar); falha de um PATCH não impede o próximo arquivo. Em `bulk`: move N ids, coleta falhas sem abortar o resto, executa em sequência, `topicId: null` remove do tema.
+- [ ] **Step 2: Rodar e ver falhar** — `npm run test -w apps/admin`.
+- [ ] **Step 3: Implementar** — `TopicSelect` (select acessível com "Sem tema", os temas existentes e "+ Novo tema…" que abre um campo inline para o nome e cria o tema via `createTopic`, já selecionando-o; erros de validação/duplicidade em pt-BR); na página Enviar, o seletor fica acima da área de soltar arquivos, lembra a última escolha em `localStorage` (try/catch) e mostra o tema em cada item da fila; a página Episódios ganha seleção por checkbox (com "selecionar todos" do filtro atual) e uma barra "Mover para tema…" que usa `bulkMoveToTopic` e mostra o resumo ("5 movidos, 1 falhou"). Visual no padrão do painel (Task 11).
+- [ ] **Step 4: Rodar e ver passar** — `npm run test -w apps/admin` e `npm run build -w apps/admin`. Se a API local (Postgres de teste em 127.0.0.1:55433) estiver acessível, conferir no navegador: criar o tema "Política" no seletor, enviar 3 arquivos pequenos, ver os 3 no tema; mover 2 para "Agronomia" pela lista; senão, dizer que não foi possível.
+- [ ] **Step 5: Commit** — `git commit -m "feat(admin): tema no envio e mover em lote"`
