@@ -1,11 +1,22 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { and, eq, gt } from 'drizzle-orm';
+import { and, eq, gt, lt } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/client.js';
 import { sessions, users } from '../db/schema.js';
 
 export const SESSION_COOKIE = 'session';
 export const SESSION_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
+/** Renovação deslizante: com menos que isto para expirar, a sessão volta a valer 90 dias. */
+export const SESSION_RENEW_BELOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * A sessão deve ser renovada? (< 30 dias restantes.) Depois de renovar restam 90 dias, então o
+ * próximo UPDATE só acontece ~60 dias depois: no máximo uma gravação por sessão a cada 60 dias,
+ * nunca uma por requisição.
+ */
+export function shouldRenewSession(expiresAt: Date, now: number = Date.now()): boolean {
+  return expiresAt.getTime() - now < SESSION_RENEW_BELOW_MS;
+}
 
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -36,14 +47,25 @@ export async function createSession(db: Db, userId: string): Promise<string> {
 export async function findSessionUser(
   db: Db,
   token: string,
-): Promise<{ id: string; username: string } | null> {
+): Promise<{ id: string; username: string; expiresAt: Date } | null> {
   const rows = await db
-    .select({ id: users.id, username: users.username })
+    .select({ id: users.id, username: users.username, expiresAt: sessions.expiresAt })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
     .where(and(eq(sessions.id, hashToken(token)), gt(sessions.expiresAt, new Date())))
     .limit(1);
   return rows[0] ?? null;
+}
+
+/** Estende a sessão para agora + 90 dias (condicional: requisições simultâneas gravam o mesmo valor). */
+export async function renewSession(db: Db, token: string): Promise<void> {
+  const now = Date.now();
+  await db
+    .update(sessions)
+    .set({ expiresAt: new Date(now + SESSION_MAX_AGE_SECONDS * 1000) })
+    .where(
+      and(eq(sessions.id, hashToken(token)), lt(sessions.expiresAt, new Date(now + SESSION_RENEW_BELOW_MS))),
+    );
 }
 
 export async function deleteSession(db: Db, token: string): Promise<void> {

@@ -9,7 +9,9 @@ import {
   createSession,
   deleteSession,
   findSessionUser,
+  renewSession,
   setSessionCookie,
+  shouldRenewSession,
   tokenFromRequest,
 } from './session.js';
 
@@ -34,11 +36,20 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.decorateRequest('user', undefined);
   app.decorate('requireAuth', async (req: FastifyRequest, reply: FastifyReply) => {
     const token = tokenFromRequest(req);
-    const user = token ? await findSessionUser(app.db, token) : null;
-    if (!user) {
+    const found = token ? await findSessionUser(app.db, token) : null;
+    if (!found || !token) {
       return reply.code(401).send({ error: 'unauthorized' });
     }
-    req.user = user;
+    req.user = { id: found.id, username: found.username };
+    // Renovação deslizante: quem usa o app não é deslogado no meio do trajeto (nem do áudio).
+    if (shouldRenewSession(found.expiresAt)) {
+      try {
+        await renewSession(app.db, token);
+        setSessionCookie(req, reply, token);
+      } catch (err) {
+        req.log.warn({ err }, 'auth: falha ao renovar a sessão');
+      }
+    }
   });
 
   app.post('/api/auth/login', async (req, reply) => {

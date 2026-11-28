@@ -99,6 +99,53 @@ describe('auth', () => {
     expect(me.statusCode).toBe(401);
   });
 
+  describe('renovação deslizante da sessão', () => {
+    const DAY = 86_400_000;
+    const me = (cookie: string) => t.app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+
+    it('com menos de 30 dias restantes: estende para ~90 dias e reenvia o cookie com o novo Max-Age', async () => {
+      const cookie = await t.login();
+      await t.app.db.update(sessions).set({ expiresAt: new Date(Date.now() + 10 * DAY) });
+      const res = await me(cookie);
+      expect(res.statusCode).toBe(200);
+      const set = String(res.headers['set-cookie']);
+      expect(set).toMatch(/^session=/);
+      expect(set).toMatch(/Max-Age=7776000/);
+      expect(set).toMatch(/HttpOnly/i);
+      expect(set).toMatch(/SameSite=Lax/i);
+      const [row] = await t.app.db.select().from(sessions);
+      expect(row!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 89 * DAY);
+    });
+
+    it('com bastante prazo restante: não mexe na linha nem reenvia o cookie', async () => {
+      const cookie = await t.login();
+      const before = (await t.app.db.select().from(sessions))[0]!.expiresAt.getTime();
+      const res = await me(cookie);
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['set-cookie']).toBeUndefined();
+      expect((await t.app.db.select().from(sessions))[0]!.expiresAt.getTime()).toBe(before);
+    });
+
+    it('depois de renovar, a requisição seguinte não grava de novo', async () => {
+      const cookie = await t.login();
+      await t.app.db.update(sessions).set({ expiresAt: new Date(Date.now() + 5 * DAY) });
+      await me(cookie);
+      const once = (await t.app.db.select().from(sessions))[0]!.expiresAt.getTime();
+      const res = await me(cookie);
+      expect(res.headers['set-cookie']).toBeUndefined();
+      expect((await t.app.db.select().from(sessions))[0]!.expiresAt.getTime()).toBe(once);
+    });
+
+    it('sessão já expirada continua rejeitada (não é ressuscitada)', async () => {
+      const cookie = await t.login();
+      await t.app.db.update(sessions).set({ expiresAt: new Date(Date.now() - 1000) });
+      const res = await me(cookie);
+      expect(res.statusCode).toBe(401);
+      const [row] = await t.app.db.select().from(sessions);
+      expect(row!.expiresAt.getTime()).toBeLessThan(Date.now());
+    });
+  });
+
   it('logins bem-sucedidos nunca consomem o limite', async () => {
     for (let i = 0; i < 10; i++) await t.login();
     expect((await post(t.app, creds)).statusCode).toBe(200);
