@@ -1,0 +1,634 @@
+import type { EpisodeDTO } from '@appodcast/shared';
+import { audioUrl, notifyUnauthorized } from '../api';
+import type { ProgressSync } from '../sync/progress-sync';
+import { PlayQueue, type RepeatMode } from './queue';
+import { createSleepTimer, type SleepTimer } from './sleep-timer';
+
+/** Velocidades oferecidas (ordem do botão que cicla). */
+export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export const SEEK_SECONDS = 15;
+/** `prev()` reinicia o episódio se já passou disto; antes disso volta ao anterior. */
+export const PREV_RESTART_AFTER = 3;
+/** Posição salva a menos de tantos segundos do fim recomeça do zero. */
+const NEAR_END_SECONDS = 5;
+
+const RATE_KEY = 'appodcast.player.rate';
+const REPEAT_KEY = 'appodcast.player.repeat';
+
+/** O que o Player usa do elemento <audio> (a produção passa o `Audio` real; os testes, um falso). */
+export interface AudioLike extends EventTarget {
+  src: string;
+  currentTime: number;
+  readonly duration: number;
+  readonly paused: boolean;
+  readonly ended: boolean;
+  playbackRate: number;
+  defaultPlaybackRate: number;
+  readonly error?: { code: number } | null;
+  play(): Promise<void>;
+  pause(): void;
+  fastSeek?(time: number): void;
+  removeAttribute?(name: string): void;
+  load?(): void;
+}
+
+export type PlayerSync = Pick<ProgressSync, 'record' | 'flush' | 'resume' | 'markCompleted'>;
+type Listenable = Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
+type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
+
+export interface PlayerOptions {
+  audio: AudioLike;
+  sync: PlayerSync;
+  urlFor?: (ep: EpisodeDTO) => string;
+  fetchFn?: typeof fetch;
+  /** null = sem persistência (padrão: localStorage, se existir) */
+  storage?: StorageLike | null;
+  onUnauthorized?: () => void;
+  /** Relógio monotônico do timer de soneca. */
+  now?: () => number;
+  env?: { window?: Listenable; document?: Listenable & { visibilityState?: string } };
+}
+
+export interface SleepState {
+  active: boolean;
+  endOfEpisode: boolean;
+}
+
+/** Estado que muda raramente (a posição fica em `getTick`, que muda ~4x por segundo). */
+export interface PlaybackState {
+  episode: EpisodeDTO | null;
+  paused: boolean;
+  buffering: boolean;
+  rate: number;
+  repeat: RepeatMode;
+  /** mensagem (pt-BR) para o banner de erro; null = sem erro */
+  error: string | null;
+  /** o navegador recusou tocar sem um toque do usuário: a tela mostra um botão grande de play */
+  needsGesture: boolean;
+  duration: number;
+  /** o botão "próximo" tem para onde ir */
+  hasNext: boolean;
+  sleep: SleepState;
+}
+
+export interface TickState {
+  position: number;
+  duration: number;
+}
+
+const MSG_OFFLINE = 'Sem conexão: não foi possível carregar o áudio.';
+const MSG_FAILED = 'Não foi possível reproduzir este episódio.';
+const MSG_GONE = 'Este episódio não está mais disponível.';
+
+function finitePositive(n: number): boolean {
+  return Number.isFinite(n) && n > 0;
+}
+
+function sameState(a: PlaybackState, b: PlaybackState): boolean {
+  return (
+    a.episode === b.episode &&
+    a.paused === b.paused &&
+    a.buffering === b.buffering &&
+    a.rate === b.rate &&
+    a.repeat === b.repeat &&
+    a.error === b.error &&
+    a.needsGesture === b.needsGesture &&
+    a.duration === b.duration &&
+    a.hasNext === b.hasNext &&
+    a.sleep.active === b.sleep.active &&
+    a.sleep.endOfEpisode === b.sleep.endOfEpisode
+  );
+}
+
+export class Player {
+  private readonly audio: AudioLike;
+  private readonly sync: PlayerSync;
+  private readonly urlFor: (ep: EpisodeDTO) => string;
+  private readonly fetchFn: typeof fetch;
+  private readonly storage: StorageLike | null;
+  private readonly onUnauthorized: () => void;
+  private readonly sleepTimer: SleepTimer;
+
+  private queue: PlayQueue | null = null;
+  private ep: EpisodeDTO | null = null;
+  /** Invalida resultados assíncronos (retomada, sonda de erro) de um episódio que já foi trocado. */
+  private token = 0;
+  private metaLoaded = false;
+  /** A posição só é gravada depois de aplicar a retomada (senão um 0 inicial apagaria o progresso). */
+  private resumeReady = false;
+  private userSeeked = false;
+  private pendingSeek: number | null = null;
+  private resumePromise: Promise<number> = Promise.resolve(0);
+
+  private rate = 1;
+  private repeat: RepeatMode = 'off';
+  private error: string | null = null;
+  private needsGesture = false;
+  private buffering = false;
+  private pos = 0;
+  private dur = 0;
+
+  private snap: PlaybackState;
+  private tickSnap: TickState = { position: 0, duration: 0 };
+  private readonly listeners = new Set<() => void>();
+  private readonly tickListeners = new Set<() => void>();
+
+  constructor(opts: PlayerOptions) {
+    this.audio = opts.audio;
+    this.sync = opts.sync;
+    this.urlFor = opts.urlFor ?? audioUrl;
+    this.fetchFn = opts.fetchFn ?? ((...a) => fetch(...a));
+    this.onUnauthorized = opts.onUnauthorized ?? notifyUnauthorized;
+    this.storage = opts.storage !== undefined ? opts.storage : defaultStorage();
+    this.sleepTimer = createSleepTimer(
+      (fn, ms) => setTimeout(fn, ms),
+      () => this.onSleepFire(),
+      { now: opts.now, clearTimeoutFn: (id) => clearTimeout(id) },
+    );
+
+    const savedRate = Number(this.read(RATE_KEY));
+    if ((SPEEDS as readonly number[]).includes(savedRate)) this.rate = savedRate;
+    const savedRepeat = this.read(REPEAT_KEY);
+    if (savedRepeat === 'off' || savedRepeat === 'episode' || savedRepeat === 'topic') this.repeat = savedRepeat;
+    this.audio.defaultPlaybackRate = this.rate;
+    this.audio.playbackRate = this.rate;
+
+    this.snap = this.buildState();
+    this.attach(opts.env);
+  }
+
+  // ---------------------------------------------------------------- estado observável
+
+  getState(): PlaybackState {
+    return this.snap;
+  }
+  getTick(): TickState {
+    return this.tickSnap;
+  }
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+  subscribeTick(fn: () => void): () => void {
+    this.tickListeners.add(fn);
+    return () => this.tickListeners.delete(fn);
+  }
+
+  get position(): number {
+    return this.pos;
+  }
+  get duration(): number {
+    return this.dur;
+  }
+  get paused(): boolean {
+    return this.audio.paused;
+  }
+  get currentRate(): number {
+    return this.rate;
+  }
+  get currentRepeat(): RepeatMode {
+    return this.repeat;
+  }
+  get episode(): EpisodeDTO | null {
+    return this.ep;
+  }
+  get queueItems(): EpisodeDTO[] {
+    return this.queue ? this.queue.items() : [];
+  }
+  sleepRemainingMs(): number {
+    return this.sleepTimer.remainingMs();
+  }
+  /** Há áudio tocando agora (usado pela lógica de atualização do app). */
+  isPlaying(): boolean {
+    return !this.audio.paused && !this.audio.ended;
+  }
+
+  private buildState(): PlaybackState {
+    return {
+      episode: this.ep,
+      paused: this.audio.paused,
+      buffering: this.buffering,
+      rate: this.rate,
+      repeat: this.repeat,
+      error: this.error,
+      needsGesture: this.needsGesture,
+      duration: this.dur,
+      hasNext: this.queue ? this.queue.peekNext({ manual: true }) !== null : false,
+      sleep: { active: this.sleepTimer.isActive(), endOfEpisode: this.sleepTimer.isEndOfEpisode() },
+    };
+  }
+
+  private publish(): void {
+    const next = this.buildState();
+    if (sameState(this.snap, next)) return;
+    this.snap = next;
+    this.listeners.forEach((l) => l());
+  }
+
+  private publishTick(): void {
+    if (this.tickSnap.position === this.pos && this.tickSnap.duration === this.dur) return;
+    this.tickSnap = { position: this.pos, duration: this.dur };
+    this.tickListeners.forEach((l) => l());
+  }
+
+  // ---------------------------------------------------------------- persistência
+
+  private read(key: string): string | null {
+    try {
+      return this.storage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  private write(key: string, value: string): void {
+    try {
+      this.storage?.setItem(key, value);
+    } catch {
+      /* sem armazenamento */
+    }
+  }
+
+  // ---------------------------------------------------------------- controles
+
+  /**
+   * Começa a tocar a fila (o episódio atual dela). SÍNCRONO até `audio.play()`: o iOS só aceita o
+   * play dentro do gesto do usuário, então nada de `await` antes.
+   */
+  play(queue: PlayQueue): void {
+    queue.setRepeat(this.repeat);
+    this.queue = queue;
+    const ep = queue.current();
+    if (!ep) return;
+    this.load(ep, true);
+  }
+
+  /** Troca a lista (ex.: a lista completa do tema chega depois do play) sem mexer no que está tocando. */
+  replaceQueueItems(items: EpisodeDTO[]): void {
+    this.queue?.replaceItems(items);
+    this.publish();
+  }
+
+  toggle(): void {
+    if (!this.ep) return;
+    if (this.error) {
+      this.retry();
+      return;
+    }
+    if (this.needsGesture || this.audio.paused) {
+      if (this.audio.ended) this.audio.currentTime = 0;
+      this.startPlay();
+    } else {
+      this.audio.pause();
+    }
+  }
+
+  /** Retoma a reprodução (ação `play` da Media Session). */
+  resumePlayback(): void {
+    if (!this.ep) return;
+    if (this.audio.paused || this.needsGesture) this.toggle();
+  }
+
+  pause(): void {
+    this.audio.pause();
+  }
+
+  seekBy(delta: number): void {
+    if (!this.ep || !Number.isFinite(delta)) return;
+    this.seekTo((this.metaLoaded ? this.audio.currentTime : this.pendingSeek ?? this.pos) + delta);
+  }
+
+  seekTo(seconds: number, opts: { fast?: boolean } = {}): void {
+    if (!this.ep || !Number.isFinite(seconds)) return;
+    const d = this.audio.duration;
+    let t = Math.max(0, seconds);
+    if (Number.isFinite(d)) t = Math.min(t, d);
+    this.userSeeked = true;
+    this.pos = t;
+    if (!this.metaLoaded) {
+      this.pendingSeek = t; // o navegador ainda não sabe buscar: aplica no loadedmetadata
+    } else if (opts.fast && typeof this.audio.fastSeek === 'function') {
+      this.audio.fastSeek(t);
+    } else {
+      this.audio.currentTime = t;
+    }
+    this.publishTick();
+  }
+
+  setRate(rate: number): void {
+    if (!finitePositive(rate) || rate > 4) return;
+    this.rate = rate;
+    this.audio.defaultPlaybackRate = rate;
+    this.audio.playbackRate = rate;
+    this.write(RATE_KEY, String(rate));
+    this.publish();
+  }
+
+  cycleRate(): void {
+    const i = (SPEEDS as readonly number[]).indexOf(this.rate);
+    this.setRate(SPEEDS[(i + 1) % SPEEDS.length]!);
+  }
+
+  setRepeat(mode: RepeatMode): void {
+    this.repeat = mode;
+    this.queue?.setRepeat(mode);
+    this.write(REPEAT_KEY, mode);
+    this.publish();
+  }
+
+  cycleRepeat(): void {
+    this.setRepeat(this.repeat === 'off' ? 'episode' : this.repeat === 'episode' ? 'topic' : 'off');
+  }
+
+  /** Botão "próximo": ignora o repeat 'episode'. No fim da lista sem repeat não faz nada. */
+  next(): void {
+    const n = this.queue?.next({ manual: true });
+    if (n) this.load(n, true);
+  }
+
+  /** Mais de 3 s tocados: reinicia o episódio; senão volta ao anterior (no primeiro, reinicia). */
+  prev(): void {
+    if (!this.ep) return;
+    const q = this.queue;
+    if (this.audio.currentTime > PREV_RESTART_AFTER || !q || q.isEmpty()) {
+      this.seekTo(0);
+      return;
+    }
+    const p = q.prev();
+    if (p.id === this.ep.id) this.seekTo(0);
+    else this.load(p, true);
+  }
+
+  /** Tenta de novo o episódio atual (botão "Tentar de novo"; também é um gesto do usuário). */
+  retry(): void {
+    if (this.ep) this.load(this.ep, true);
+  }
+
+  stop(): void {
+    this.sleepTimer.cancel();
+    this.audio.pause();
+    this.flush();
+    this.token++;
+    this.ep = null;
+    this.queue = null;
+    this.error = null;
+    this.needsGesture = false;
+    this.buffering = false;
+    this.pos = 0;
+    this.dur = 0;
+    this.metaLoaded = false;
+    this.resumeReady = false;
+    try {
+      this.audio.removeAttribute?.('src');
+      this.audio.load?.();
+    } catch {
+      /* ignora */
+    }
+    this.publish();
+    this.publishTick();
+  }
+
+  // ---------------------------------------------------------------- timer de soneca
+
+  startSleep(minutes: number): void {
+    this.sleepTimer.start(minutes);
+    this.publish();
+  }
+  startSleepAtEndOfEpisode(): void {
+    this.sleepTimer.startAtEndOfEpisode();
+    this.publish();
+  }
+  cancelSleep(): void {
+    this.sleepTimer.cancel();
+    this.publish();
+  }
+
+  private onSleepFire(): void {
+    this.audio.pause();
+    this.flush();
+    this.publish();
+  }
+
+  // ---------------------------------------------------------------- carregar e tocar
+
+  private flush(): void {
+    void this.sync.flush().catch(() => undefined);
+  }
+
+  private load(ep: EpisodeDTO, autoplay: boolean): void {
+    const a = this.audio;
+    this.flush(); // posição do episódio anterior sai antes de trocar
+    this.token++;
+    this.ep = ep;
+    this.pos = 0;
+    this.dur = ep.durationSeconds ?? 0;
+    this.metaLoaded = false;
+    this.resumeReady = false;
+    this.userSeeked = false;
+    this.pendingSeek = null;
+    this.error = null;
+    this.needsGesture = false;
+    this.buffering = autoplay;
+    a.defaultPlaybackRate = this.rate;
+    a.src = this.urlFor(ep);
+    a.playbackRate = this.rate; // um src novo volta o elemento ao padrão
+    this.resumePromise = this.sync.resume(ep.id).catch(() => 0);
+    if (autoplay) this.startPlay();
+    this.publish();
+    this.publishTick();
+  }
+
+  private startPlay(): void {
+    this.needsGesture = false;
+    try {
+      const p = this.audio.play();
+      if (p && typeof p.catch === 'function') p.catch((e: unknown) => this.onPlayFailure(e));
+    } catch (e) {
+      this.onPlayFailure(e);
+    }
+    this.publish();
+  }
+
+  private onPlayFailure(err: unknown): void {
+    const name = (err as { name?: string } | null)?.name;
+    if (name === 'AbortError') return; // troca de src / pausa durante o carregamento
+    if (name === 'NotAllowedError') {
+      this.needsGesture = true;
+      this.buffering = false;
+      this.publish();
+    }
+    // NotSupportedError e afins: o evento `error` do elemento cuida
+  }
+
+  // ---------------------------------------------------------------- eventos do <audio>
+
+  private attach(env: PlayerOptions['env']): void {
+    const a = this.audio;
+    a.addEventListener('loadedmetadata', this.onLoadedMetadata);
+    a.addEventListener('durationchange', this.onDurationChange);
+    a.addEventListener('timeupdate', this.onTimeUpdate);
+    a.addEventListener('play', this.onStateEvent);
+    a.addEventListener('playing', this.onPlaying);
+    a.addEventListener('canplay', this.onPlaying);
+    a.addEventListener('pause', this.onPause);
+    a.addEventListener('ended', this.onEnded);
+    a.addEventListener('waiting', this.onWaiting);
+    a.addEventListener('stalled', this.onWaiting);
+    a.addEventListener('error', this.onError);
+    const win = env ? env.window : typeof window !== 'undefined' ? window : undefined;
+    const doc = env ? env.document : typeof document !== 'undefined' ? document : undefined;
+    win?.addEventListener('pagehide', () => this.flush());
+    doc?.addEventListener('visibilitychange', () => {
+      if (doc.visibilityState === 'hidden') this.flush();
+    });
+  }
+
+  private readonly onStateEvent = (): void => this.publish();
+
+  private readonly onPlaying = (): void => {
+    this.buffering = false;
+    this.publish();
+  };
+
+  private readonly onWaiting = (): void => {
+    if (!this.audio.paused) {
+      this.buffering = true;
+      this.publish();
+    }
+  };
+
+  private readonly onDurationChange = (): void => {
+    const d = this.audio.duration;
+    if (Number.isFinite(d) && d > 0 && d !== this.dur) {
+      this.dur = d;
+      this.publish();
+      this.publishTick();
+    }
+  };
+
+  private readonly onLoadedMetadata = (): void => {
+    const token = this.token;
+    this.metaLoaded = true;
+    this.onDurationChange();
+    void this.resumePromise.then((pos) => {
+      if (token !== this.token) return;
+      this.applyResume(pos);
+    });
+  };
+
+  private applyResume(saved: number): void {
+    const a = this.audio;
+    const d = a.duration;
+    if (this.pendingSeek !== null) {
+      a.currentTime = this.pendingSeek;
+      this.pendingSeek = null;
+    } else if (!this.userSeeked && saved > 1) {
+      // perto do fim (ou além) recomeça do zero; nunca busca além de duração - 1
+      if (!Number.isFinite(d)) a.currentTime = saved;
+      else if (d - saved > NEAR_END_SECONDS) a.currentTime = Math.min(saved, d - 1);
+    }
+    this.resumeReady = true;
+    this.pos = a.currentTime;
+    this.publishTick();
+  }
+
+  private readonly onTimeUpdate = (): void => {
+    const t = this.audio.currentTime;
+    if (Number.isFinite(t)) {
+      this.pos = t;
+      if (this.resumeReady && this.ep) this.sync.record(this.ep.id, t);
+    }
+    this.sleepTimer.tick();
+    this.publishTick();
+  };
+
+  private readonly onPause = (): void => {
+    this.flush();
+    this.publish();
+  };
+
+  private readonly onEnded = (): void => {
+    const ep = this.ep;
+    if (!ep) return;
+    void this.sync.markCompleted(ep.id).catch(() => undefined);
+    this.flush();
+    if (this.sleepTimer.consumeEndOfEpisode()) {
+      // "fim do episódio": não avança; deixa o próximo carregado e parado
+      const n = this.queue?.next({ manual: true });
+      if (n && n.id !== ep.id) this.load(n, false);
+      else this.publish();
+      return;
+    }
+    const n = this.queue?.next();
+    if (!n) {
+      this.publish();
+      return;
+    }
+    if (n.id === ep.id) {
+      // repetir o episódio: mesmo src, volta ao começo
+      this.audio.currentTime = 0;
+      this.pos = 0;
+      this.startPlay();
+      this.publishTick();
+    } else {
+      this.load(n, true); // mesmo elemento: o iOS mantém o áudio vivo em segundo plano
+    }
+  };
+
+  // ---------------------------------------------------------------- erro de áudio
+
+  private readonly onError = (): void => {
+    const ep = this.ep;
+    if (!ep) return; // erro causado pelo nosso stop()
+    if (this.audio.error?.code === 1) return; // MEDIA_ERR_ABORTED: troca de src, não é falha
+    this.buffering = false;
+    this.publish();
+    void this.probe(ep, this.token);
+  };
+
+  /** O <audio> não diz o status HTTP: sonda a URL uma vez para separar apagado, sessão e rede. */
+  private async probe(ep: EpisodeDTO, token: number): Promise<void> {
+    let status: number | null = null;
+    try {
+      const res = await this.fetchFn(this.urlFor(ep), {
+        method: 'GET',
+        headers: { Range: 'bytes=0-0' },
+        credentials: 'same-origin',
+      });
+      status = res.status;
+    } catch {
+      status = null;
+    }
+    if (token !== this.token) return;
+    if (status === 404) this.episodeGone(ep);
+    else if (status === 401) this.onUnauthorized();
+    else this.setError(status === null ? MSG_OFFLINE : MSG_FAILED);
+  }
+
+  private setError(message: string): void {
+    this.error = message;
+    this.buffering = false;
+    this.publish();
+  }
+
+  /** Episódio apagado no servidor: sai da fila e toca o próximo (ou para com aviso). */
+  private episodeGone(ep: EpisodeDTO): void {
+    const q = this.queue;
+    const following = q?.peekNext({ manual: true }) ?? null;
+    q?.remove(ep.id);
+    if (q && following && following.id !== ep.id) {
+      q.jumpTo(following.id);
+      this.load(following, true);
+      return;
+    }
+    this.audio.pause();
+    this.setError(MSG_GONE);
+  }
+}
+
+function defaultStorage(): StorageLike | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}

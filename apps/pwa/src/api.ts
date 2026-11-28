@@ -17,6 +17,10 @@ let onUnauthorized: () => void = () => {
 export function setUnauthorizedHandler(fn: () => void): void {
   onUnauthorized = fn;
 }
+/** Dispara o tratamento de sessão expirada (usado fora de `request`, ex.: o player ao receber 401 no áudio). */
+export function notifyUnauthorized(): void {
+  onUnauthorized();
+}
 
 interface ReqOpts {
   method?: string;
@@ -116,3 +120,11 @@ export const progressApi = {
   complete: completeProgress,
   reset: resetProgress,
 };
+
+/**
+ * URL do áudio de um episódio. O `v` (audioVersion) só invalida caches (o servidor o ignora);
+ * os downloads offline do SW (Task 16) ficam guardados exatamente sob esta URL.
+ */
+export function audioUrl(ep: { id: string; audioVersion: string }): string {
+  return `/api/episodes/${encodeURIComponent(ep.id)}/audio?v=${encodeURIComponent(ep.audioVersion)}`;
+}

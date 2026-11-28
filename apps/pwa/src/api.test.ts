@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
+  audioUrl,
   getAllProgress,
   getEpisode,
   home,
@@ -189,5 +190,11 @@ describe('api do PWA', () => {
     const err = await home().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ status: 500, code: 'error', message: 'Erro 500' });
+  });
+});
+
+describe('audioUrl', () => {
+  it('monta /api/episodes/<id>/audio?v=<audioVersion> (a URL que o SW usa para os downloads)', () => {
+    expect(audioUrl({ id: 'abc-123', audioVersion: 'v9' })).toBe('/api/episodes/abc-123/audio?v=v9');
   });
 });

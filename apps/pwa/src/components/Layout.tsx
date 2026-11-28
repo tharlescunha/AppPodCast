@@ -1,11 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { me } from '../api';
 import { usePlayerState } from '../player/playerStore';
+import { startProgressSync } from '../sync/instance';
 import { cacheUsername, cachedUsername, clearCachedUsername, resolveSession, type SessionState } from '../session';
 import { BottomNav } from './BottomNav';
-import { CoverImage } from './CoverImage';
-import { PlayIcon } from './Icons';
+import { MiniPlayer } from './MiniPlayer';
 
 const UserContext = createContext<string>('');
 /** Nome do usuário (do servidor, ou o último conhecido quando offline). */
@@ -17,24 +17,10 @@ const OfflineContext = createContext<{ offline: boolean; retry: () => void }>({
 });
 export const useOffline = () => useContext(OfflineContext);
 
-/** Placeholder do mini-player: a Task 15 substitui por controles reais. */
-function MiniBar() {
-  const { current } = usePlayerState();
-  if (!current) return null;
-  return (
-    <div className="mini-bar" role="status" aria-label="Episódio selecionado">
-      <CoverImage url={current.coverUrl} name={current.title} size={40} />
-      <span className="mini-title truncate">{current.title}</span>
-      <span className="mini-play" aria-hidden="true">
-        <PlayIcon />
-      </span>
-    </div>
-  );
-}
-
 export function Layout() {
   const [session, setSession] = useState<SessionState | undefined>(undefined);
   const { current } = usePlayerState();
+  const fullPlayer = useLocation().pathname === '/player';
 
   const check = useCallback(() => {
     me().then(
@@ -50,6 +36,11 @@ export function Layout() {
   useEffect(() => {
     check();
   }, [check]);
+
+  // Sessão confirmada (ou de volta de offline): envia o que ficou pendente e busca o progresso.
+  useEffect(() => {
+    if (session?.kind === 'authenticated') startProgressSync();
+  }, [session?.kind]);
 
   // Offline com cookie válido: ao voltar a rede, confirma a sessão de novo.
   useEffect(() => {
@@ -77,8 +68,8 @@ export function Layout() {
           <main className="main">
             <Outlet />
           </main>
-          <MiniBar />
-          <BottomNav />
+          {!fullPlayer && <MiniPlayer />}
+          {!fullPlayer && <BottomNav />}
         </div>
       </OfflineContext.Provider>
     </UserContext.Provider>

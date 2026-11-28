@@ -1,0 +1,599 @@
+import type { EpisodeDTO } from '@appodcast/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Player, type AudioLike } from './player';
+import { PlayQueue } from './queue';
+
+function ep(id: string): EpisodeDTO {
+  return { id, title: `Ep ${id}`, topicId: 't', order: 0, audioVersion: 'v1', durationSeconds: 600 } as unknown as EpisodeDTO;
+}
+
+class FakeAudio extends EventTarget implements AudioLike {
+  private _src = '';
+  currentTime = 0;
+  duration = Number.NaN;
+  paused = true;
+  ended = false;
+  playbackRate = 1;
+  defaultPlaybackRate = 1;
+  volume = 1;
+  error: { code: number } | null = null;
+  playCalls = 0;
+  playError: Error | null = null;
+
+  get src(): string {
+    return this._src;
+  }
+  set src(v: string) {
+    this._src = v;
+    this.currentTime = 0;
+    this.ended = false;
+    this.playbackRate = this.defaultPlaybackRate; // como o navegador: um novo src volta ao padrão
+  }
+  play(): Promise<void> {
+    this.playCalls++;
+    if (this.playError) return Promise.reject(this.playError);
+    this.paused = false;
+    this.ended = false;
+    this.emit('play');
+    this.emit('playing');
+    return Promise.resolve();
+  }
+  pause(): void {
+    if (this.paused) return;
+    this.paused = true;
+    this.emit('pause');
+  }
+  removeAttribute(): void {
+    this._src = '';
+  }
+  load(): void {}
+  emit(type: string): void {
+    this.dispatchEvent(new Event(type));
+  }
+  /** O navegador chega ao fim: timeupdate, pause e ended. */
+  finish(): void {
+    this.currentTime = this.duration;
+    this.ended = true;
+    this.paused = true;
+    this.emit('timeupdate');
+    this.emit('pause');
+    this.emit('ended');
+  }
+}
+
+class FakeSync {
+  records: Array<[string, number]> = [];
+  flushes = 0;
+  completed: string[] = [];
+  resumeAt = new Map<string, number>();
+  record(id: string, pos: number): void {
+    this.records.push([id, pos]);
+  }
+  async flush(): Promise<void> {
+    this.flushes++;
+  }
+  async resume(id: string): Promise<number> {
+    return this.resumeAt.get(id) ?? 0;
+  }
+  async markCompleted(id: string): Promise<void> {
+    this.completed.push(id);
+  }
+}
+
+class FakeTarget extends EventTarget {
+  visibilityState = 'visible';
+}
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const m = new Map(Object.entries(initial));
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    map: m,
+  };
+}
+
+const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+
+interface Ctx {
+  audio: FakeAudio;
+  sync: FakeSync;
+  win: FakeTarget;
+  doc: FakeTarget;
+  storage: ReturnType<typeof memoryStorage>;
+  fetchFn: ReturnType<typeof vi.fn>;
+  unauthorized: ReturnType<typeof vi.fn>;
+  player: Player;
+}
+
+function setup(over: { storage?: ReturnType<typeof memoryStorage>; fetchStatus?: number | 'offline' } = {}): Ctx {
+  const audio = new FakeAudio();
+  const sync = new FakeSync();
+  const win = new FakeTarget();
+  const doc = new FakeTarget();
+  const storage = over.storage ?? memoryStorage();
+  const fetchFn = vi.fn(async () => {
+    if (over.fetchStatus === 'offline') throw new TypeError('Failed to fetch');
+    return { status: over.fetchStatus ?? 200 } as Response;
+  });
+  const unauthorized = vi.fn();
+  const player = new Player({
+    audio,
+    sync,
+    storage,
+    fetchFn: fetchFn as unknown as typeof fetch,
+    onUnauthorized: unauthorized,
+    env: { window: win, document: doc },
+    urlFor: (e) => `/a/${e.id}`,
+  });
+  return { audio, sync, win, doc, storage, fetchFn, unauthorized, player };
+}
+
+async function loaded(c: Ctx, duration = 600) {
+  c.audio.duration = duration;
+  c.audio.emit('loadedmetadata');
+  await tick();
+}
+
+const q = (ids: string[], start = ids[0]!, repeat: 'off' | 'episode' | 'topic' = 'off') =>
+  new PlayQueue(ids.map(ep), start, repeat);
+
+describe('Player: retomada e progresso', () => {
+  it('play(queue) usa o src do episódio e toca na mesma chamada (síncrono)', () => {
+    const c = setup();
+    c.player.play(q(['a', 'b']));
+    expect(c.audio.src).toBe('/a/a');
+    expect(c.audio.playCalls).toBe(1);
+    expect(c.player.getState().episode?.id).toBe('a');
+  });
+
+  it('retoma da posição sincronizada ao chegar o loadedmetadata', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 120);
+    c.player.play(q(['a']));
+    await loaded(c);
+    expect(c.audio.currentTime).toBe(120);
+  });
+
+  it('episódio concluído (resume = 0) começa do zero', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 0);
+    c.player.play(q(['a']));
+    await loaded(c);
+    expect(c.audio.currentTime).toBe(0);
+  });
+
+  it('posição perto do fim ou além da duração volta ao zero', async () => {
+    for (const pos of [598, 700]) {
+      const c = setup();
+      c.sync.resumeAt.set('a', pos);
+      c.player.play(q(['a']));
+      await loaded(c);
+      expect(c.audio.currentTime).toBe(0);
+    }
+  });
+
+  it('não grava posição antes da retomada (evita sobrescrever o progresso com 0)', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 120);
+    c.player.play(q(['a']));
+    c.audio.emit('timeupdate');
+    expect(c.sync.records).toEqual([]);
+    await loaded(c);
+    c.audio.emit('timeupdate');
+    expect(c.sync.records).toEqual([['a', 120]]);
+  });
+
+  it('chama record a cada timeupdate', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.currentTime = 10;
+    c.audio.emit('timeupdate');
+    c.audio.currentTime = 10.5;
+    c.audio.emit('timeupdate');
+    expect(c.sync.records).toEqual([
+      ['a', 10],
+      ['a', 10.5],
+    ]);
+    expect(c.player.position).toBe(10.5);
+  });
+
+  it('flush em pausa, fim, visibilitychange hidden e pagehide', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    const base = c.sync.flushes;
+    c.audio.pause();
+    expect(c.sync.flushes).toBe(base + 1);
+    c.win.dispatchEvent(new Event('pagehide'));
+    expect(c.sync.flushes).toBe(base + 2);
+    c.doc.visibilityState = 'visible';
+    c.doc.dispatchEvent(new Event('visibilitychange'));
+    expect(c.sync.flushes).toBe(base + 2);
+    c.doc.visibilityState = 'hidden';
+    c.doc.dispatchEvent(new Event('visibilitychange'));
+    expect(c.sync.flushes).toBe(base + 3);
+    c.audio.finish();
+    expect(c.sync.flushes).toBeGreaterThan(base + 3);
+  });
+
+  it('um novo play(queue) libera o progresso do episódio anterior primeiro', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    const before = c.sync.flushes;
+    c.player.play(q(['b']));
+    expect(c.sync.flushes).toBe(before + 1);
+    expect(c.audio.src).toBe('/a/b');
+  });
+});
+
+describe('Player: fim do episódio e navegação', () => {
+  it('ended: marca concluído e avança usando o mesmo elemento de áudio', async () => {
+    const c = setup();
+    c.player.play(q(['a', 'b']));
+    await loaded(c);
+    const audioRef = c.audio;
+    c.audio.finish();
+    expect(c.sync.completed).toEqual(['a']);
+    expect(c.audio.src).toBe('/a/b');
+    expect(c.audio.playCalls).toBe(2);
+    expect(c.audio).toBe(audioRef);
+    expect(c.player.getState().episode?.id).toBe('b');
+  });
+
+  it("último episódio com repeat 'off': marca concluído e para", async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.finish();
+    expect(c.sync.completed).toEqual(['a']);
+    expect(c.audio.playCalls).toBe(1);
+    expect(c.player.getState().paused).toBe(true);
+    expect(c.player.getState().episode?.id).toBe('a');
+  });
+
+  it("repeat 'episode' repete o mesmo episódio do começo", async () => {
+    const c = setup();
+    c.player.play(q(['a', 'b']));
+    c.player.setRepeat('episode');
+    await loaded(c);
+    c.audio.finish();
+    expect(c.audio.src).toBe('/a/a');
+    expect(c.audio.currentTime).toBe(0);
+    expect(c.audio.playCalls).toBe(2);
+  });
+
+  it("repeat 'topic' volta ao primeiro depois do último", async () => {
+    const c = setup();
+    c.player.play(q(['a', 'b'], 'b'));
+    c.player.setRepeat('topic');
+    await loaded(c);
+    c.audio.finish();
+    expect(c.audio.src).toBe('/a/a');
+    expect(c.player.getState().episode?.id).toBe('a');
+  });
+
+  it("botão próximo ignora o repeat 'episode'", async () => {
+    const c = setup();
+    c.player.play(q(['a', 'b']));
+    c.player.setRepeat('episode');
+    await loaded(c);
+    c.player.next();
+    expect(c.audio.src).toBe('/a/b');
+  });
+
+  it('próximo no fim da lista (off) não faz nada', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.player.next();
+    expect(c.audio.src).toBe('/a/a');
+    expect(c.audio.playCalls).toBe(1);
+    expect(c.player.getState().hasNext).toBe(false);
+  });
+
+  it('prev com mais de 3 s reinicia o episódio atual', async () => {
+    const c = setup();
+    c.player.play(q(['a', 'b'], 'b'));
+    await loaded(c);
+    c.audio.currentTime = 10;
+    c.player.prev();
+    expect(c.audio.currentTime).toBe(0);
+    expect(c.audio.src).toBe('/a/b');
+  });
+
+  it('prev com até 3 s vai para o episódio anterior; no primeiro, reinicia', async () => {
+    const c = setup();
+    c.player.play(q(['a', 'b'], 'b'));
+    await loaded(c);
+    c.audio.currentTime = 2;
+    c.player.prev();
+    expect(c.audio.src).toBe('/a/a');
+    await loaded(c);
+    c.audio.currentTime = 1;
+    c.player.prev();
+    expect(c.audio.src).toBe('/a/a');
+    expect(c.audio.currentTime).toBe(0);
+  });
+
+  it('seekBy e seekTo respeitam 0 e a duração', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.currentTime = 100;
+    c.player.seekBy(15);
+    expect(c.audio.currentTime).toBe(115);
+    c.player.seekBy(-15);
+    expect(c.audio.currentTime).toBe(100);
+    c.player.seekBy(-500);
+    expect(c.audio.currentTime).toBe(0);
+    c.player.seekTo(10_000);
+    expect(c.audio.currentTime).toBe(600);
+    c.player.seekTo(Number.NaN);
+    expect(c.audio.currentTime).toBe(600);
+  });
+
+  it('toggle alterna entre tocar e pausar', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.player.toggle();
+    expect(c.audio.paused).toBe(true);
+    expect(c.player.getState().paused).toBe(true);
+    c.player.toggle();
+    expect(c.audio.paused).toBe(false);
+    expect(c.player.getState().paused).toBe(false);
+  });
+
+  it('buffering: waiting ligado enquanto toca, playing desliga', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.emit('waiting');
+    expect(c.player.getState().buffering).toBe(true);
+    c.audio.emit('playing');
+    expect(c.player.getState().buffering).toBe(false);
+    c.audio.emit('stalled');
+    expect(c.player.getState().buffering).toBe(true);
+    c.audio.emit('canplay');
+    expect(c.player.getState().buffering).toBe(false);
+  });
+
+  it('subscribe notifica mudanças de estado e subscribeTick notifica a posição', async () => {
+    const c = setup();
+    const onState = vi.fn();
+    const onTick = vi.fn();
+    c.player.subscribe(onState);
+    c.player.subscribeTick(onTick);
+    c.player.play(q(['a']));
+    await loaded(c);
+    expect(onState).toHaveBeenCalled();
+    onState.mockClear();
+    c.audio.currentTime = 5;
+    c.audio.emit('timeupdate');
+    expect(onTick).toHaveBeenCalled();
+    expect(onState).not.toHaveBeenCalled();
+  });
+});
+
+describe('Player: erros', () => {
+  it('404 do áudio: tira o episódio da fila e toca o próximo', async () => {
+    const c = setup({ fetchStatus: 404 });
+    const queue = q(['a', 'b']);
+    c.player.play(queue);
+    await loaded(c);
+    c.audio.error = { code: 4 };
+    c.audio.emit('error');
+    await tick();
+    expect(c.fetchFn).toHaveBeenCalledTimes(1);
+    const [url, init] = c.fetchFn.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/a/a');
+    expect(init.method === 'HEAD' || (init.headers as Record<string, string>)?.Range === 'bytes=0-0').toBe(true);
+    expect(queue.items().map((e) => e.id)).toEqual(['b']);
+    expect(c.audio.src).toBe('/a/b');
+    expect(c.player.getState().episode?.id).toBe('b');
+    expect(c.player.getState().error).toBeNull();
+  });
+
+  it('404 sem próximo: para com mensagem', async () => {
+    const c = setup({ fetchStatus: 404 });
+    c.player.play(q(['a']));
+    await loaded(c);
+    c.audio.error = { code: 4 };
+    c.audio.emit('error');
+    await tick();
+    expect(c.player.getState().error).toMatch(/não está mais disponível/);
+    expect(c.player.getState().paused).toBe(true);
+  });
+
+  it('401 do áudio: aciona o tratamento de sessão expirada', async () => {
+    const c = setup({ fetchStatus: 401 });
+    c.player.play(q(['a']));
+    c.audio.error = { code: 4 };
+    c.audio.emit('error');
+    await tick();
+    expect(c.unauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('sem rede: mostra erro, não pula, e retry recarrega o mesmo episódio', async () => {
+    const c = setup({ fetchStatus: 'offline' });
+    const queue = q(['a', 'b']);
+    c.player.play(queue);
+    await loaded(c);
+    c.audio.error = { code: 2 };
+    c.audio.emit('error');
+    await tick();
+    expect(c.player.getState().error).toBeTruthy();
+    expect(c.audio.src).toBe('/a/a');
+    expect(queue.items()).toHaveLength(2);
+    const plays = c.audio.playCalls;
+    c.player.retry();
+    expect(c.player.getState().error).toBeNull();
+    expect(c.audio.playCalls).toBe(plays + 1);
+    expect(c.audio.src).toBe('/a/a');
+  });
+
+  it('abort causado pela troca de src não vira erro', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    c.audio.error = { code: 1 };
+    c.audio.emit('error');
+    await tick();
+    expect(c.fetchFn).not.toHaveBeenCalled();
+    expect(c.player.getState().error).toBeNull();
+  });
+
+  it('play() rejeitado com NotAllowedError: needsGesture, sem rejeição não tratada', async () => {
+    const c = setup();
+    c.audio.playError = Object.assign(new Error('blocked'), { name: 'NotAllowedError' });
+    c.player.play(q(['a']));
+    await tick();
+    expect(c.player.getState().needsGesture).toBe(true);
+    expect(c.player.getState().paused).toBe(true);
+    // o toque do usuário libera
+    c.audio.playError = null;
+    c.player.toggle();
+    expect(c.player.getState().needsGesture).toBe(false);
+    expect(c.audio.paused).toBe(false);
+  });
+
+  it('play() rejeitado com AbortError é ignorado', async () => {
+    const c = setup();
+    c.audio.playError = Object.assign(new Error('interrupted'), { name: 'AbortError' });
+    c.player.play(q(['a']));
+    await tick();
+    expect(c.player.getState().needsGesture).toBe(false);
+    expect(c.player.getState().error).toBeNull();
+  });
+});
+
+describe('Player: velocidade e repetição persistidas', () => {
+  it('guarda a velocidade e a reaplica ao próximo episódio (src novo reseta o elemento)', async () => {
+    const c = setup();
+    c.player.play(q(['a', 'b']));
+    c.player.setRate(1.5);
+    expect(c.audio.playbackRate).toBe(1.5);
+    expect(c.audio.defaultPlaybackRate).toBe(1.5);
+    expect(c.storage.map.get('appodcast.player.rate')).toBe('1.5');
+    await loaded(c);
+    c.audio.finish();
+    expect(c.audio.src).toBe('/a/b');
+    expect(c.audio.playbackRate).toBe(1.5);
+  });
+
+  it('lê velocidade e repetição guardadas ao criar o player', () => {
+    const storage = memoryStorage({ 'appodcast.player.rate': '1.75', 'appodcast.player.repeat': 'topic' });
+    const c = setup({ storage });
+    expect(c.player.getState().rate).toBe(1.75);
+    expect(c.player.getState().repeat).toBe('topic');
+    const queue = q(['a']);
+    c.player.play(queue);
+    expect(queue.repeat).toBe('topic');
+    expect(c.audio.playbackRate).toBe(1.75);
+  });
+
+  it('valores guardados inválidos são ignorados; storage que lança não quebra', () => {
+    const bad = memoryStorage({ 'appodcast.player.rate': '9', 'appodcast.player.repeat': 'xx' });
+    const c = setup({ storage: bad });
+    expect(c.player.getState().rate).toBe(1);
+    expect(c.player.getState().repeat).toBe('off');
+    const throwing = {
+      getItem: () => {
+        throw new Error('no');
+      },
+      setItem: () => {
+        throw new Error('no');
+      },
+    };
+    const player = new Player({ audio: new FakeAudio(), sync: new FakeSync(), storage: throwing, urlFor: (e) => e.id });
+    expect(() => player.setRate(1.25)).not.toThrow();
+    expect(() => player.setRepeat('episode')).not.toThrow();
+  });
+
+  it('cycleRepeat: off, episode, topic, off', () => {
+    const c = setup();
+    c.player.cycleRepeat();
+    expect(c.player.getState().repeat).toBe('episode');
+    c.player.cycleRepeat();
+    expect(c.player.getState().repeat).toBe('topic');
+    c.player.cycleRepeat();
+    expect(c.player.getState().repeat).toBe('off');
+  });
+
+  it('replaceQueueItems troca a lista sem reiniciar a reprodução', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    await loaded(c);
+    const plays = c.audio.playCalls;
+    c.player.replaceQueueItems(['a', 'b', 'c'].map(ep));
+    expect(c.audio.playCalls).toBe(plays);
+    expect(c.audio.src).toBe('/a/a');
+    expect(c.player.getState().hasNext).toBe(true);
+  });
+});
+
+describe('Player: timer de soneca', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('ao fim do prazo pausa e libera o progresso', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    c.audio.duration = 600;
+    c.audio.emit('loadedmetadata');
+    await vi.advanceTimersByTimeAsync(0);
+    c.player.startSleep(15);
+    expect(c.player.getState().sleep.active).toBe(true);
+    expect(c.player.sleepRemainingMs()).toBeGreaterThan(14 * 60_000);
+    const before = c.sync.flushes;
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(c.audio.paused).toBe(true);
+    expect(c.sync.flushes).toBeGreaterThan(before);
+    expect(c.player.getState().sleep.active).toBe(false);
+  });
+
+  it('cancelSleep impede a pausa', async () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    c.player.startSleep(15);
+    c.player.cancelSleep();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(c.audio.paused).toBe(false);
+  });
+
+  it('"fim do episódio": pausa no ended em vez de avançar, deixa o próximo pronto e limpa a marca', async () => {
+    const c = setup();
+    c.player.play(q(['a', 'b']));
+    c.audio.duration = 600;
+    c.audio.emit('loadedmetadata');
+    await vi.advanceTimersByTimeAsync(0);
+    c.player.startSleepAtEndOfEpisode();
+    expect(c.player.getState().sleep).toEqual({ active: true, endOfEpisode: true });
+    const plays = c.audio.playCalls;
+    c.audio.finish();
+    expect(c.sync.completed).toEqual(['a']);
+    expect(c.audio.playCalls).toBe(plays);
+    expect(c.audio.paused).toBe(true);
+    expect(c.player.getState().sleep.active).toBe(false);
+    expect(c.player.getState().episode?.id).toBe('b'); // próximo carregado, parado
+    expect(c.audio.src).toBe('/a/b');
+  });
+
+  it('stop() cancela o timer, pausa e limpa o episódio', () => {
+    const c = setup();
+    c.player.play(q(['a']));
+    c.player.startSleep(15);
+    const before = c.sync.flushes;
+    c.player.stop();
+    expect(c.audio.paused).toBe(true);
+    expect(c.sync.flushes).toBeGreaterThan(before);
+    expect(c.player.getState().episode).toBeNull();
+    expect(c.player.getState().sleep.active).toBe(false);
+  });
+});
