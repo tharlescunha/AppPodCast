@@ -100,3 +100,19 @@ export const markHeard = (id: string) =>
   request<ProgressDTO>(`/api/progress/${encodeURIComponent(id)}/complete`, { method: 'POST' });
 export const markUnheard = (id: string) =>
   request<ProgressDTO>(`/api/progress/${encodeURIComponent(id)}/reset`, { method: 'POST' });
+
+export const putProgress = (id: string, body: { positionSeconds: number; clientUpdatedAt: number }) =>
+  request<ProgressDTO>(`/api/progress/${encodeURIComponent(id)}`, { method: 'PUT', json: body });
+export const getAllProgress = () => request<ProgressDTO[]>('/api/progress');
+
+/** Aliases com os nomes que a sincronização usa (markHeard/markUnheard seguem valendo para a UI). */
+export const completeProgress = markHeard;
+export const resetProgress = markUnheard;
+
+/** Satisfaz `ProgressApi` (sync/progress-sync.ts) com a API real. */
+export const progressApi = {
+  putProgress,
+  getAllProgress,
+  complete: completeProgress,
+  reset: resetProgress,
+};

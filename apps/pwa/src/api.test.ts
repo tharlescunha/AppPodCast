@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
+  getAllProgress,
   getEpisode,
   home,
   listEpisodes,
@@ -10,6 +11,8 @@ import {
   markHeard,
   markUnheard,
   me,
+  progressApi,
+  putProgress,
   setUnauthorizedHandler,
 } from './api';
 
@@ -137,6 +140,35 @@ describe('api do PWA', () => {
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe('/api/progress/e1/complete');
     expect(init.method).toBe('POST');
+  });
+
+  it('putProgress faz PUT /api/progress/<id> com o corpo JSON', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { episodeId: 'e 1' }));
+    await putProgress('e 1', { positionSeconds: 12.5, clientUpdatedAt: 1700000000000 });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('/api/progress/e%201');
+    expect(init.method).toBe('PUT');
+    expect(init.headers['Content-Type']).toBe('application/json');
+    expect(JSON.parse(init.body)).toEqual({ positionSeconds: 12.5, clientUpdatedAt: 1700000000000 });
+  });
+
+  it('getAllProgress faz GET /api/progress e devolve a lista', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, [{ episodeId: 'a' }]));
+    expect(await getAllProgress()).toEqual([{ episodeId: 'a' }]);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('/api/progress');
+    expect(init.method).toBe('GET');
+    expect(init.body).toBeUndefined();
+  });
+
+  it('progressApi.complete/reset usam os endpoints POST de ouvido/não ouvido', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, { episodeId: 'e1' }));
+    await progressApi.complete('e1');
+    await progressApi.reset('e1');
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/progress/e1/complete');
+    expect(fetchMock.mock.calls[0]![1].method).toBe('POST');
+    expect(fetchMock.mock.calls[1]![0]).toBe('/api/progress/e1/reset');
+    expect(fetchMock.mock.calls[1]![1].method).toBe('POST');
   });
 
   it('login envia JSON e logout faz POST', async () => {
