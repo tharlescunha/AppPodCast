@@ -21,6 +21,8 @@ export interface SyncEnv {
 export interface ProgressSyncOptions {
   /** Intervalo mínimo entre envios de posição por episódio (padrão 10 s). */
   throttleMs?: number;
+  /** Chamado (sem lançar) quando o servidor recusa com 4xx não descartável (ex.: 400/403/413). */
+  onError?: (err: unknown, ctx: { episodeId: string }) => void;
 }
 
 interface EpState {
@@ -42,11 +44,19 @@ interface EpState {
   loaded: Promise<void> | null;
 }
 
-/** Erro que reenviar não resolve (4xx, exceto sessão/tempo/limite): descarta em vez de enfileirar. */
-function isPermanent(err: unknown): boolean {
+function statusOf(err: unknown): number | null {
   const s = (err as { status?: unknown } | null)?.status;
-  return typeof s === 'number' && s >= 400 && s < 500 && s !== 401 && s !== 408 && s !== 429;
+  return typeof s === 'number' ? s : null;
 }
+
+/** Só 404 (episódio não existe) e 422 (corpo inválido) são descartados: reenviar nunca resolveria. */
+function isPermanent(err: unknown): boolean {
+  const s = statusOf(err);
+  return s === 404 || s === 422;
+}
+
+/** Máximo que um carimbo novo pode passar do último carimbo do servidor (relógio adiantado). */
+export const MAX_AHEAD_MS = 60_000;
 
 /**
  * Sincronização de progresso offline-first. Regras de mesclagem (o servidor é a referência;
@@ -74,6 +84,7 @@ function isPermanent(err: unknown): boolean {
 export class ProgressSync {
   private readonly states = new Map<string, EpState>();
   private readonly throttleMs: number;
+  private readonly onError: NonNullable<ProgressSyncOptions['onError']>;
 
   constructor(
     private readonly store: ProgressStore,
@@ -82,6 +93,9 @@ export class ProgressSync {
     opts: ProgressSyncOptions = {},
   ) {
     this.throttleMs = opts.throttleMs ?? 10_000;
+    this.onError =
+      opts.onError ??
+      ((err, ctx) => console.warn(`[progress-sync] servidor recusou ${ctx.episodeId}:`, err));
   }
 
   // ---------------------------------------------------------------- estado
@@ -157,7 +171,10 @@ export class ProgressSync {
   }
 
   private stamp(st: EpState): number {
-    return Math.max(this.now(), st.known + 1, (st.row?.clientUpdatedAt ?? 0) + 1);
+    // novo = max(known+1, últimoLocal+1, base), com base = now() limitado a known+60 s quando já
+    // conhecemos o servidor (um relógio adiantado não cunha carimbos no futuro distante).
+    const base = st.known > 0 ? Math.min(this.now(), st.known + MAX_AHEAD_MS) : this.now();
+    return Math.max(base, st.known + 1, (st.row?.clientUpdatedAt ?? 0) + 1);
   }
 
   // ---------------------------------------------------------------- gravação local + throttle
@@ -236,19 +253,37 @@ export class ProgressSync {
     await this.load(p.episodeId);
     try {
       if (action === null) {
-        const row = this.restampIfStale(st, p);
+        let row = p;
+        if (p.clientUpdatedAt <= st.known) {
+          // Só a linha ATUAL do episódio pode ser recarimbada (relógio atrasado após reset/complete).
+          // Uma escrita já superada por outra mais nova nunca volta à vida: descarta.
+          if (st.row && st.row.clientUpdatedAt === p.clientUpdatedAt) row = this.restampIfStale(st, p);
+          else return;
+        }
         const resp = await this.api.putProgress(row.episodeId, {
           positionSeconds: row.positionSeconds,
           clientUpdatedAt: row.clientUpdatedAt,
         });
         this.applyPutResponse(st, resp, row);
+        // posições enfileiradas até este carimbo foram superadas por esta escrita
+        await this.store.clearQueuedPositions(row.episodeId, row.clientUpdatedAt);
       } else {
         const resp =
           action === 'complete' ? await this.api.complete(p.episodeId) : await this.api.reset(p.episodeId);
         this.applyActionResponse(st, resp, action, p);
       }
     } catch (err) {
-      if (!isPermanent(err)) throw err;
+      if (!isPermanent(err)) {
+        const s = statusOf(err);
+        if (s !== null && s >= 400 && s < 500 && s !== 401 && s !== 408 && s !== 429) {
+          try {
+            this.onError(err, { episodeId: p.episodeId });
+          } catch {
+            /* callback do app nunca derruba a sync */
+          }
+        }
+        throw err; // fica na fila; sem laço quente: só o próximo gatilho tenta de novo
+      }
       if (action === 'reset' && st.resetAt <= p.clientUpdatedAt) st.resetAt = 0;
     }
   }
@@ -269,19 +304,23 @@ export class ProgressSync {
   private applyPutResponse(st: EpState, resp: ProgressDTO, sent: ProgressDTO): void {
     st.known = Math.max(st.known, resp.clientUpdatedAt);
     const local = st.row;
-    if (local && local.clientUpdatedAt > resp.clientUpdatedAt) {
+    if (local && local.clientUpdatedAt > sent.clientUpdatedAt) {
       // há escrita local mais nova (record durante o envio): fica, com completed pegajoso
       st.row = {
         ...local,
         completed: local.completed || (resp.completed && resp.clientUpdatedAt > st.resetAt),
         playCount: Math.max(local.playCount, resp.playCount),
       };
-    } else if (resp.clientUpdatedAt > sent.clientUpdatedAt) {
-      // escrita velha: o servidor tem linha mais nova (outro aparelho/reset) e vence por inteiro
+    } else if (
+      resp.clientUpdatedAt > sent.clientUpdatedAt ||
+      (resp.clientUpdatedAt < sent.clientUpdatedAt && resp.positionSeconds !== sent.positionSeconds)
+    ) {
+      // escrita recusada: o servidor tem linha mais nova (outro aparelho/reset) e vence por inteiro
       st.row = { ...resp };
-      if (local) void this.store.clearQueue(st.id, local.clientUpdatedAt);
+      if (local) void this.store.clearQueuedPositions(st.id, local.clientUpdatedAt).catch(() => undefined);
     } else {
-      // nossa escrita aceita: completed pegajoso
+      // nossa escrita aceita (carimbo igual, ou MENOR porque o servidor limitou um carimbo futuro:
+      // mesma posição): adota o carimbo do servidor, rebaixando o nosso. completed pegajoso.
       st.row = { ...resp, completed: resp.completed || !!local?.completed };
     }
     this.persist(st);
@@ -343,17 +382,32 @@ export class ProgressSync {
       return;
     }
     await Promise.all(remote.map((r) => this.load(r.episodeId).catch(() => undefined)));
+    const pendingActions = new Set<string>();
+    try {
+      for (const e of await this.store.listQueue()) if (e.action) pendingActions.add(e.episodeId);
+    } catch {
+      /* sem fila legível: segue sem intenções */
+    }
     const resend: string[] = [];
+    const clears: Promise<unknown>[] = [];
     for (const r of remote) {
       const st = this.state(r.episodeId);
       st.known = Math.max(st.known, r.clientUpdatedAt);
       const local = st.row;
+      if (local && pendingActions.has(r.episodeId)) {
+        // Intenção do usuário (ouvido/não ouvido) ainda não confirmada: a tela continua mostrando
+        // a intenção e o replay (drain) decide no servidor. O pull não a descarta nem a sobrescreve.
+        st.row = { ...local, playCount: Math.max(local.playCount, r.playCount) };
+        this.persist(st);
+        continue;
+      }
       if (!local) {
         st.row = { ...r };
       } else if (r.clientUpdatedAt > local.clientUpdatedAt) {
         st.row = { ...r };
         st.dirty = false;
-        void this.store.clearQueue(st.id, local.clientUpdatedAt);
+        // só POSIÇÕES que o servidor supera; ações pendentes nunca são removidas aqui
+        clears.push(this.store.clearQueuedPositions(st.id, local.clientUpdatedAt));
       } else {
         st.row = {
           ...local,
@@ -367,6 +421,7 @@ export class ProgressSync {
       }
       this.persist(st);
     }
+    await Promise.all(clears);
     await Promise.all(
       resend.map((id) => this.serial(id, () => this.sendPending(id)).catch(() => undefined)),
     );

@@ -457,6 +457,154 @@ describe('ProgressSync', () => {
     });
   });
 
+  describe('rodada de correção 1', () => {
+    it('posição velha da fila não sobrescreve uma mais nova enviada direto', async () => {
+      const { server, sync, store } = setup();
+      server.control.offline = true;
+      sync.record('e1', 10);
+      await sync.flush(); // P1 fica na fila
+      expect(await store.listQueue()).toHaveLength(1);
+      vi.advanceTimersByTime(100);
+      server.control.offline = false;
+      sync.record('e1', 50); // P2 vai direto e é aceita
+      await sync.flush();
+      expect(await store.listQueue()).toEqual([]); // envio direto limpou a posição velha
+      await sync.drain();
+      expect(server.rows.get('e1')!.positionSeconds).toBe(50);
+      expect(await sync.resume('e1')).toBe(50);
+      expect((await store.get('e1'))!.positionSeconds).toBe(50);
+    });
+
+    it('variante concorrente: drain já tinha P1 na mão quando record(P2) enviou', async () => {
+      const { server, sync } = setup();
+      server.control.offline = true;
+      sync.record('e1', 10);
+      await sync.flush();
+      vi.advanceTimersByTime(100);
+      server.control.offline = false;
+      let release!: () => void;
+      const gated = new Promise<void>((r) => (release = r));
+      server.control.gate = () => gated;
+      sync.record('e1', 50); // dentro da janela: o timer final envia P2
+      vi.advanceTimersByTime(10_000);
+      await until(() => server.control.gateHits === 1);
+      const drained = sync.drain(); // fotografa P1 e entra atrás de P2
+      server.control.gate = null;
+      release();
+      await drained;
+      await sync.whenIdle();
+      expect(server.rows.get('e1')!.positionSeconds).toBe(50);
+      expect(await sync.resume('e1')).toBe(50);
+      expect(server.puts.map((p) => p.positionSeconds)).toEqual([50]);
+    });
+
+    it('relógio 1 h ADIANTADO: o carimbo vira o do servidor e outro aparelho mais novo vence no pull', async () => {
+      const HOUR = 3_600_000;
+      const server = createFakeServer(() => Date.now());
+      const mk = (offset: number) =>
+        new ProgressSync(new ProgressStore({ dbName: `sync-db-${++n}` }), server.api, () => Date.now() - offset);
+      const b = mk(-HOUR); // adiantado
+      const a = mk(0);
+      b.record('e1', 100);
+      await b.flush();
+      expect(server.rows.get('e1')!.positionSeconds).toBe(100);
+      expect(server.rows.get('e1')!.clientUpdatedAt).toBeLessThan(Date.now() + HOUR / 2); // limitado pelo servidor
+
+      vi.advanceTimersByTime(5000);
+      a.record('e1', 500); // escrita genuína e mais nova do aparelho A
+      await a.flush();
+      server.puts.length = 0;
+      await b.pull();
+      expect(await b.resume('e1')).toBe(500);
+      await b.whenIdle();
+      expect(server.puts).toEqual([]); // B não reenviou a posição velha
+      expect(server.rows.get('e1')!.positionSeconds).toBe(500);
+    });
+
+    it('relógio adiantado: concluído em B não vence o reset mais novo de A; carimbos novos ficam perto do servidor', async () => {
+      const HOUR = 3_600_000;
+      const server = createFakeServer(() => Date.now());
+      const mk = (offset: number) =>
+        new ProgressSync(new ProgressStore({ dbName: `sync-db-${++n}` }), server.api, () => Date.now() - offset);
+      const b = mk(-HOUR);
+      const a = mk(0);
+      b.record('e1', 100);
+      await b.flush();
+      vi.advanceTimersByTime(1000);
+      await b.markCompleted('e1');
+      vi.advanceTimersByTime(5000);
+      await a.markUnheard('e1');
+      const resetTs = server.rows.get('e1')!.clientUpdatedAt;
+      await b.pull();
+      expect(await b.resume('e1')).toBe(0);
+      server.puts.length = 0;
+      vi.advanceTimersByTime(1000);
+      b.record('e1', 7);
+      await b.flush();
+      expect(server.puts[0]!.clientUpdatedAt).toBeLessThanOrEqual(resetTs + 60_000);
+      expect(server.rows.get('e1')!.completed).toBe(false);
+    });
+
+    it('pull nunca descarta reset pendente: o local continua não ouvido e o drain reinicia no servidor', async () => {
+      const { server, sync, store } = setup();
+      server.control.offline = true;
+      await sync.markUnheard('e1');
+      server.control.offline = false;
+      vi.advanceTimersByTime(1000);
+      server.seed({ episodeId: 'e1', positionSeconds: 800, completed: true, clientUpdatedAt: Date.now() });
+      await sync.pull(); // servidor mais novo
+      const q = await store.listQueue();
+      expect(q[0]!.action?.kind).toBe('reset');
+      expect((await store.get('e1'))!.completed).toBe(false);
+      expect(await sync.resume('e1')).toBe(0);
+      expect(server.resets).toEqual([]);
+      await sync.drain();
+      expect(server.resets).toEqual(['e1']);
+      expect(server.rows.get('e1')!.completed).toBe(false);
+      expect(server.rows.get('e1')!.positionSeconds).toBe(0);
+      expect(await store.listQueue()).toEqual([]);
+    });
+
+    it('pull nunca descarta complete pendente', async () => {
+      const { server, sync, store } = setup();
+      server.control.offline = true;
+      await sync.markCompleted('e1');
+      server.control.offline = false;
+      vi.advanceTimersByTime(1000);
+      server.seed({ episodeId: 'e1', positionSeconds: 5, clientUpdatedAt: Date.now() });
+      await sync.pull();
+      expect((await store.listQueue())[0]!.action?.kind).toBe('complete');
+      expect((await store.get('e1'))!.completed).toBe(true);
+      await sync.drain();
+      expect(server.completes).toEqual(['e1']);
+      expect(server.rows.get('e1')!.completed).toBe(true);
+      expect(await store.listQueue()).toEqual([]);
+    });
+
+    it('4xx não descartável (400) fica na fila, avisa via onError e não entra em laço', async () => {
+      const server = createFakeServer(() => Date.now());
+      const onError = vi.fn();
+      const store = new ProgressStore({ dbName: `sync-db-${++n}` });
+      const sync = new ProgressSync(store, server.api, Date.now, { onError });
+      server.control.failWith = Object.assign(new Error('bad'), { status: 400 });
+      sync.record('e1', 7);
+      await sync.flush();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(await store.listQueue()).toHaveLength(1);
+      vi.advanceTimersByTime(60_000);
+      await sync.whenIdle();
+      expect(onError).toHaveBeenCalledTimes(1); // só o próximo gatilho tenta de novo
+    });
+
+    it('422 é descartado', async () => {
+      const { server, sync, store } = setup();
+      server.control.failWith = Object.assign(new Error('x'), { status: 422 });
+      sync.record('e1', 7);
+      await sync.flush();
+      expect(await store.listQueue()).toEqual([]);
+    });
+  });
+
   describe('start()', () => {
     function fakeEnv() {
       const handlers = new Map<string, Set<() => void>>();

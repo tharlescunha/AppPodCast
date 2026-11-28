@@ -252,6 +252,18 @@ export class ProgressStore {
     }
   }
 
+  /** Remove só as POSIÇÕES pendentes não mais novas que o limite; ações pendentes nunca são tocadas. */
+  clearQueuedPositions(episodeId: string, upToClientUpdatedAt: number): Promise<void> {
+    return this.run((b) =>
+      b.mutateOutbox(episodeId, (cur) => {
+        if (!cur?.position) return cur;
+        if (cur.position.progress.clientUpdatedAt > upToClientUpdatedAt) return cur;
+        const next: QueueEntry = { ...cur, position: null };
+        return next.action ? next : null;
+      }),
+    );
+  }
+
   /**
    * Remove a fila do episódio. Com `upToClientUpdatedAt`, só o que não é mais novo que esse
    * limite (uma escrita posterior enfileirada em paralelo sobrevive).
