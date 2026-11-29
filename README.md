@@ -19,7 +19,7 @@ Seu podcast de estudo, privado e no seu servidor. Você gera áudios com IA, env
    postgres (volume pgdata)      api grava os audios no volume media
 ```
 
-Serviços do `docker-compose.yml`: `postgres`, `api`, `admin`, `pwa`, `gateway` e, opcionalmente, `cloudflared`. Volumes nomeados: `pgdata` (banco) e `media` (áudios e capas).
+Serviços do `docker-compose.yml`: `postgres`, `api`, `admin`, `pwa`, `gateway` e, opcionalmente, `cloudflared` (perfil `tunnel`) e `tts` (perfil `tts`, texto para áudio). Volumes nomeados: `pgdata` (banco) e `media` (áudios e capas).
 
 ## Requisitos
 
@@ -98,6 +98,27 @@ Além do app do celular, você pode assinar seus episódios em apps como **Pocke
 - **Segurança.** Token de 256 bits aleatórios, comparação em tempo constante, resposta `404` idêntica para feed desligado, token errado ou recurso inexistente. O token fica em texto puro no banco (precisa ser exibido de novo no painel; quem lê o banco já controla tudo). O feed responde com `Cache-Control: private, no-store`, `X-Robots-Tag: noindex` e `Referrer-Policy: no-referrer`; cuidado com apps/serviços que enviem a URL do feed para terceiros (por exemplo, "compartilhar podcast").
 - **Cloudflare Access.** Se o seu hostname estiver atrás do **Access**, o feed também será bloqueado para os apps de podcast (eles não passam pelo desafio). Crie uma regra *Bypass* para o caminho `/feed/*` (o token continua protegendo) ou use um hostname separado.
 
+## Criar episódios a partir de texto (opcional)
+
+Cole um roteiro de estudo no painel (**Criar do texto**), escolha uma voz em português do Brasil e o servidor gera o episódio. Tudo roda **na sua máquina**: nenhum texto sai de casa e não há chaves de API nem GPU. É um complemento **opcional**: o resto do app nunca depende dele (sem o serviço, a página só mostra como habilitar).
+
+**Como habilitar** (na pasta do projeto, no servidor):
+
+```bash
+docker compose --profile tts up -d --build
+```
+
+Isso monta a imagem do serviço `tts` (Piper, só CPU) e o sobe junto com o resto. Na primeira vez o `build` baixa o Piper e as vozes (cerca de 1,5 min com internet rápida; depois vem do cache). A imagem ocupa **cerca de 0,7 GB** (Python slim + Piper/onnxruntime + 2 vozes de ~63 MB); deixe ~1,5 GB livres durante a montagem. As vozes são baixadas **no build**; em execução o serviço não tem rede (fica numa rede interna do Docker, sem saída para a internet) e **não é publicado no host**: só a API o acessa, em `http://tts:5002`. Para desligar: `docker compose --profile tts stop tts` (ou `down`); o app continua funcionando e a página volta a mostrar "não habilitado". Variáveis (opcionais): `TTS_URL` (padrão `http://tts:5002` no compose; fora do compose, vazio desliga o recurso) e `TTS_TIMEOUT_MS` (tempo limite por bloco, padrão 120000).
+
+**Como usar.** No painel: **Criar do texto** → título, tema (opcional), voz e texto → **Gerar áudio**. O episódio aparece em **Episódios** com barra de progresso (blocos de ~1000 caracteres), é convertido para m4a pelo mesmo processo dos uploads e termina como **rascunho** (revise e publique como qualquer outro). O texto original (com o Markdown) fica nas **notas** do episódio. Se algo falhar, ele fica com **erro** e **Tentar de novo** reenfileira a geração.
+
+- **Markdown simples.** Títulos viram frases com pausa, itens de lista são lidos um a um, blocos de código são ignorados, URLs viram "link" e algumas abreviações são expandidas (Dr., Sr., Prof., etc., nº, %). Escreva por extenso o que quiser ouvir de um jeito específico (siglas, números grandes, termos em inglês): não há SSML.
+- **Limites.** Até **60 000 caracteres** por episódio (≈ 1 h de áudio; a estimativa da tela usa ~900 caracteres por minuto e a duração real varia com a voz). A geração é **um episódio por vez**; no teste (PC comum, sem GPU) 3,4 minutos de áudio levaram ~35 s. Durante a geração os blocos em WAV ocupam disco temporário (~160 MB por hora de áudio, mais o WAV final) em `media/tmp/tts`, apagado ao terminar, falhar ou cancelar.
+- **Vozes e licenças.** Vêm da coleção [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) (fixada por commit e conferida por SHA-256 no build): **Faber** (`pt_BR-faber-medium`, padrão) e **Cadu** (`pt_BR-cadu-medium`), ambas qualidade média, 22,05 kHz, dados de voz sob **CC0**. O Piper (`piper-tts`) é **GPL-3.0**; roda como serviço separado, falando só HTTP com a API. Outras vozes pt-BR do catálogo: `jeff` (medium, CC0) e `edresson` (low, 16 kHz, CC BY 4.0, exigiria citar a fonte); não incluídas. Para trocar ou acrescentar vozes, edite a lista em `tts/fetch_voices.py` e rode o `build` de novo.
+- **Qualidade.** Boa para estudo, mas é voz sintética: entonação plana, sem SSML, sem pausas finas. Quem julga se serve é o seu ouvido; teste com um texto curto antes de gerar um longo.
+- **Privacidade.** O texto e o título nunca vão para os logs (só ids e contagens) e o serviço de voz não grava nada em disco nem acessa a rede.
+- **Problemas.** *"Serviço de voz não está no ar"*: `docker compose --profile tts ps` e `docker compose --profile tts logs tts` (precisa estar `healthy`; a primeira subida carrega as vozes em ~10 s). *Erro "o serviço de voz não respondeu"*: o serviço caiu no meio; suba de novo e use **Tentar de novo**. *Build falhou ao baixar*: sem internet no momento do build, rode de novo. *Disco*: a imagem e o cache do build crescem; `docker image ls` mostra o tamanho e `docker compose --profile tts down --rmi local` remove a imagem.
+
 ## Instalar o app no celular
 
 - **iPhone (Safari):** abra o endereço do app, toque em **Compartilhar** e depois em **Adicionar à Tela de Início**. Abra pelo ícone criado.
@@ -166,6 +187,7 @@ As migrações do banco rodam sozinhas quando a API sobe. Faça um backup antes.
 - **Túnel mostra 502/1033**: confira `docker compose ps` (o `gateway` precisa estar `healthy`), o serviço do hostname no Cloudflare (`http://gateway:80` ou `http://localhost:8080`) e `docker compose logs -f cloudflared` se usar o embutido.
 - **API não sobe**: `docker compose logs api`. Valores de exemplo, `SESSION_SECRET` curto ou `ADMIN_PASSWORD` curta são recusados em produção.
 - **Disco cheio**: veja `docker system df` e o tamanho do volume `media`; apague episódios antigos no painel e rode backups com `--keep`.
+- **"Criar do texto" diz que o serviço de voz não está habilitado**: rode `docker compose --profile tts up -d --build` (veja a seção sobre texto para áudio).
 - **Conversão de wav/flac falhou**: o episódio fica com estado **erro** no painel, com a mensagem; use **Tentar de novo** ou envie o arquivo em mp3/m4a.
 - **Logs**: `docker compose logs -f api` (ou `gateway`, `postgres`).
 - **App não atualiza no celular**: a versão nova é aplicada sozinha, sem aviso, quando nada está tocando (ou na próxima vez que você abrir o app). Se não mudou, feche o app por completo e abra de novo.

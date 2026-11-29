@@ -216,7 +216,7 @@ export function CreateFromText() {
           <pre className="cmd"><code>{ENABLE_COMMAND}</code></pre>
           <p className="muted small">
             Na primeira vez o Docker baixa e monta a imagem do Piper com as vozes: leva alguns minutos e ocupa cerca de
-            0,5 GB de disco (precisa de ~1 GB livres durante a montagem). Depois, a voz sobe junto com o resto.
+            0,7 GB de disco (deixe ~1,5 GB livres durante a montagem). Depois, a voz sobe junto com o resto.
             Quando terminar, verifique de novo.
           </p>
           <div className="row">

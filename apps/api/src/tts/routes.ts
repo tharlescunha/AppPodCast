@@ -12,7 +12,7 @@ import { toSpokenText } from './plain.js';
 export const TTS_ENABLE_HINT = 'docker compose --profile tts up -d --build';
 const UNAVAILABLE_MESSAGE =
   'O serviço de voz não está no ar. Para habilitar, rode no servidor: ' +
-  `${TTS_ENABLE_HINT} (na primeira vez ele monta a imagem de cerca de 0,5 GB). ` +
+  `${TTS_ENABLE_HINT} (na primeira vez ele monta a imagem de cerca de 0,7 GB). ` +
   'Depois de iniciar, recarregue esta página.';
 
 /** Tamanho dos blocos enviados ao serviço (o Piper aceita até 4000; 1000 mantém a pausa e o progresso). */
