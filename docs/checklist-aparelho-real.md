@@ -9,7 +9,7 @@ Como usar: marque `[x]` quando o esperado acontecer; se não acontecer, escreva 
 - Endereço testado (precisa ser https, pelo túnel): ______________________
 - Data: ____ / ____ / ______
 
-Preparação: tenha 3 episódios publicados no mesmo tema (um deles com mais de 5 min), um episódio com wav/flac enviado e um arquivo grande (> 100 MB) para o item 17. Tenha o painel aberto no computador.
+Preparação: tenha 3 episódios publicados no mesmo tema (um deles com mais de 5 min), um episódio com wav/flac enviado e um arquivo grande (> 100 MB) para o item 17. Tenha o painel aberto no computador. Para os itens 10 a 14 (fase 2): um episódio criado do texto com roteiro longo, 2 temas com episódios novos para o download automático, o Feed RSS privado ligado e o serviço de voz habilitado (`docker compose --profile tts up -d --build`).
 
 ## 1. Instalação
 
@@ -143,6 +143,91 @@ Preparação: tenha 3 episódios publicados no mesmo tema (um deles com mais de 
 
 - [ ] **9.1 Instalar e entrar atrás do Access.** Com o hostname protegido pelo Cloudflare Access, instale o app (item 1.1) e abra-o pelo ícone; faça o desafio do Access e depois o login do app.
   Esperado: o desafio abre dentro do app instalado, a sessão do Access dura o suficiente (anote a duração) e, depois de expirar, o app volta ao desafio sem ficar em tela branca. Downloads offline continuam tocando sem rede.
+  Observado: ______________________________________________
+
+## 10. Retomar o último episódio (fase 2)
+
+- [ ] **10.1 Reabrir pausado na posição certa.** Ouça um episódio até ~8 min, pause e feche o app por completo. Abra de novo pelo ícone, sem tocar em nada.
+  Esperado: o player (mini-player ou Início, "Continuar ouvindo") mostra o mesmo episódio, **pausado**, na posição em que parou (diferença de poucos segundos); nada toca sozinho.
+  Observado: ______________________________________________
+- [ ] **10.2 RISCO iOS: tocar depois de restaurar.** Logo após o item 10.1, toque em play uma vez.
+  Esperado: toca na hora, da posição restaurada. O Safari/iOS só libera áudio depois de um toque, então o app não pode ter tentado tocar sozinho; se o play não funcionar na primeira tentativa, anote.
+  Observado: ______________________________________________
+- [ ] **10.3 Não sobrescrever a posição mais nova de outro aparelho.** No aparelho A, ouça um episódio até ~10 min e feche o app. No aparelho B, avance o mesmo episódio até ~30 min e pause. Volte ao A (teste também com o modo avião ligado e depois desligado) e abra o app.
+  Esperado: depois de sincronizar, o A mostra ~30 min (a posição do B). Abrir o A **não** pode gravar a posição antiga (~10 min) por cima da do B: confira no B que continua em ~30 min.
+  Observado: ______________________________________________
+
+## 11. Roteiro e notas (folha "Texto")
+
+- [ ] **11.1 RISCO iOS: gesto de voltar fecha a folha, não o player.** Num episódio com notas/roteiro, toque em **Texto** (ou "Roteiro e notas"). Faça o gesto de voltar (iPhone: deslizar da borda esquerda; Android: gesto/botão voltar).
+  Esperado: a folha fecha e você continua na tela do player, com o áudio como estava. Repita tocando no botão de fechar e na tecla Esc (teclado externo): fecha uma única vez. Dois toques rápidos no fechar não podem sair do player.
+  Observado: ______________________________________________
+- [ ] **11.2 A+ e A−.** Com a folha aberta, use A+ e A− várias vezes; feche e abra a folha de novo.
+  Esperado: o tamanho da letra muda a cada toque, para nos limites (não passa do menor/maior) e fica guardado na próxima abertura.
+  Observado: ______________________________________________
+- [ ] **11.3 Notas longas.** Abra um episódio criado do texto com um roteiro longo (vários milhares de caracteres, com títulos, listas e links).
+  Esperado: abre sem travar, rola com fluidez, o áudio não engasga, os links funcionam e o texto não vaza da tela na horizontal.
+  Observado: ______________________________________________
+
+## 12. Downloads automáticos (fase 2)
+
+Preparação: marque 2 temas para download automático (cada um com 2 ou 3 episódios novos publicados).
+
+- [ ] **12.1 RISCO iOS: pergunta uma vez por sessão.** No iPhone, com Wi-Fi, abra o app e deixe a verificação automática rodar.
+  Esperado: se o iOS não consegue confirmar que é Wi-Fi, o app pergunta **uma vez** por sessão se pode baixar agora; "Não" não repete a pergunta até fechar e abrir o app. "Sim" baixa os episódios novos.
+  Observado: ______________________________________________
+- [ ] **12.2 Android em dados móveis não baixa.** No Android, desligue o Wi-Fi (só dados móveis, ou economia de dados ligada) e abra o app.
+  Esperado: nada é baixado sozinho; em Downloads aparece o motivo ("sem Wi-Fi..."). Ao voltar o Wi-Fi, a próxima verificação baixa.
+  Observado: ______________________________________________
+- [ ] **12.3 Desmarcar um tema cancela só os automáticos.** Com um download automático em andamento, desmarque o tema. Baixe também à mão um episódio desse mesmo tema.
+  Esperado: os downloads automáticos pendentes desse tema são cancelados; o episódio que **você** baixou à mão **não** é cancelado nem apagado; o outro tema marcado continua normal. Anote o que aconteceu com os já baixados automaticamente.
+  Observado: ______________________________________________
+- [ ] **12.4 Limite de armazenamento respeitado.** Em Ajustes, escolha o menor limite (ou um valor logo acima do que já está baixado) e publique episódios novos nos temas marcados.
+  Esperado: o download automático para antes de passar do limite, com o motivo "limite atingido" em Downloads; nada é apagado.
+  Observado: ______________________________________________
+- [ ] **12.5 Só roda com o app aberto.** Publique um episódio novo num tema marcado, **feche o app por completo** e espere 15 min. Abra o app.
+  Esperado: nada foi baixado enquanto o app estava fechado (não há download em segundo plano: é uma limitação conhecida); ao abrir, a verificação roda e baixa o episódio novo.
+  Observado: ______________________________________________
+
+## 13. Feed RSS em apps de podcast (fase 2)
+
+Preparação: no painel, em Ajustes, ligue o Feed RSS privado e copie o endereço geral e o de um tema com 3 ou mais episódios (de preferência com capa).
+
+- [ ] **13.1 Pocket Casts.** Adicione o feed pelo endereço (adicionar por URL / feed RSS).
+  Esperado: o podcast aparece com título e capa e os episódios tocam. **Atenção à privacidade:** o Pocket Casts busca o feed pelos servidores deles, então o endereço (que é uma senha) fica com um terceiro; use só se aceitar isso e, se parar de usar, gere um novo endereço.
+  Observado: ______________________________________________
+- [ ] **13.2 AntennaPod (Android) ou Apple Podcasts (iPhone).** Assine o mesmo feed num deles.
+  Esperado: assina sem erro, mostra capa e descrição e baixa/toca os episódios.
+  Observado: ______________________________________________
+- [ ] **13.3 Ordem e série do tema.** Assine o feed de um tema com a ordem personalizada.
+  Esperado: o app segue a ordem do tema (episódio 1, 2, 3...), tratado como série; se o app ordenar por data, anote como ficou (a ordem de envio pode aparecer no lugar da ordem do tema).
+  Observado: ______________________________________________
+- [ ] **13.4 Capas.** Confira a capa do podcast, a do tema e a de um episódio com capa própria.
+  Esperado: aparecem nítidas; sem capa, aparece a capa padrão (sem imagem quebrada).
+  Observado: ______________________________________________
+- [ ] **13.5 RISCO: arrastar a barra (Range) no app de podcast.** Num episódio longo tocando pelo feed, arraste a barra para o meio e perto do fim.
+  Esperado: pula sem recomeçar do zero e sem erro (o servidor atende por Range); a duração aparece certa antes de tocar.
+  Observado: ______________________________________________
+- [ ] **13.6 "Gerar novo endereço" derruba o antigo.** No painel, em Ajustes, clique em **Gerar novo endereço** e confirme. No app de podcast, atualize o feed antigo.
+  Esperado: o endereço antigo passa a dar erro/404 na hora (o app mostra falha ao atualizar) e o novo funciona quando cadastrado. Confirme também no navegador do celular: o endereço antigo mostra "não encontrado".
+  Observado: ______________________________________________
+- [ ] **13.7 Atrás do Cloudflare Access (só se usar).** Com o hostname protegido pelo Access, tente assinar o feed.
+  Esperado: sem regra, o app de podcast falha (recebe a página de login do Access). Crie uma regra **Bypass** para o caminho `/feed/*` e repita: assina e toca. O token continua sendo a proteção.
+  Observado: ______________________________________________
+
+## 14. Criar do texto, temas e ordem (fase 2)
+
+- [ ] **14.1 Qualidade de escuta num texto longo.** Gere um episódio a partir de um texto longo (2 a 5 mil palavras) e ouça pelo menos 10 minutos no celular, de preferência com fone.
+  Esperado: voz compreensível, pausas razoáveis entre frases e títulos, sem cortes no meio de palavras nem emendas audíveis entre os blocos. Anote o que incomoda (siglas, números, termos em inglês).
+  Observado: ______________________________________________
+- [ ] **14.2 Barra de progresso.** Durante a geração, observe o episódio na lista do painel.
+  Esperado: a barra avança por blocos até o fim e o episódio vira rascunho (convertido para m4a) sem precisar recarregar a página.
+  Observado: ______________________________________________
+- [ ] **14.3 Publicar e tocar no celular.** Publique o episódio e abra o app no celular (com rede).
+  Esperado: aparece no tema escolhido, com as notas (o texto original) na folha **Texto**; toca com a tela bloqueada e a barra anda direito (duração correta).
+  Observado: ______________________________________________
+- [ ] **14.4 Reordenar temas e "Sem tema" no app.** No painel, mude a ordem dos temas e deixe um episódio publicado sem tema. Abra o app no celular (atualize).
+  Esperado: a Biblioteca mostra os temas na nova ordem; o episódio sem tema aparece em **Sem tema** e toca normalmente; a ordem dos episódios dentro do tema também segue o painel (e o avanço automático do item 4.1 usa essa ordem).
   Observado: ______________________________________________
 
 ## Resultado

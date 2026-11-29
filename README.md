@@ -113,7 +113,7 @@ Isso monta a imagem do serviço `tts` (Piper, só CPU) e o sobe junto com o rest
 **Como usar.** No painel: **Criar do texto** → título, tema (opcional), voz e texto → **Gerar áudio**. O episódio aparece em **Episódios** com barra de progresso (blocos de ~1000 caracteres), é convertido para m4a pelo mesmo processo dos uploads e termina como **rascunho** (revise e publique como qualquer outro). O texto original (com o Markdown) fica nas **notas** do episódio. Se algo falhar, ele fica com **erro** e **Tentar de novo** reenfileira a geração.
 
 - **Markdown simples.** Títulos viram frases com pausa, itens de lista são lidos um a um, blocos de código são ignorados, URLs viram "link" e algumas abreviações são expandidas (Dr., Sr., Prof., etc., nº, %). Escreva por extenso o que quiser ouvir de um jeito específico (siglas, números grandes, termos em inglês): não há SSML.
-- **Limites.** Até **60 000 caracteres** por episódio (≈ 1 h de áudio; a estimativa da tela usa ~900 caracteres por minuto e a duração real varia com a voz). A geração é **um episódio por vez**; no teste (PC comum, sem GPU) 3,4 minutos de áudio levaram ~35 s. Durante a geração os blocos em WAV ocupam disco temporário (~160 MB por hora de áudio, mais o WAV final) em `media/tmp/tts`, apagado ao terminar, falhar ou cancelar.
+- **Limites.** Até **60 000 caracteres** por episódio (≈ 1 h de áudio; a estimativa da tela usa ~900 caracteres por minuto e a duração real varia com a voz). A geração é **um episódio por vez**; no teste (PC comum, sem GPU) 3,4 minutos de áudio levaram ~35 s. Durante a geração os blocos em WAV ocupam disco temporário em `media/tmp/tts` (~160 MB por hora de áudio). **O pico de disco é cerca de 2× o tamanho do WAV** (blocos + arquivo unido existem ao mesmo tempo: ~320 MB por hora de áudio, antes da conversão para m4a). O temporário é apagado ao terminar, falhar ou cancelar, e na partida da API qualquer sobra de uma queda anterior é varrida.
 - **Vozes e licenças.** Vêm da coleção [rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) (fixada por commit e conferida por SHA-256 no build): **Faber** (`pt_BR-faber-medium`, padrão) e **Cadu** (`pt_BR-cadu-medium`), ambas qualidade média, 22,05 kHz, dados de voz sob **CC0**. O Piper (`piper-tts`) é **GPL-3.0**; roda como serviço separado, falando só HTTP com a API. Outras vozes pt-BR do catálogo: `jeff` (medium, CC0) e `edresson` (low, 16 kHz, CC BY 4.0, exigiria citar a fonte); não incluídas. Para trocar ou acrescentar vozes, edite a lista em `tts/fetch_voices.py` e rode o `build` de novo.
 - **Qualidade.** Boa para estudo, mas é voz sintética: entonação plana, sem SSML, sem pausas finas. Quem julga se serve é o seu ouvido; teste com um texto curto antes de gerar um longo.
 - **Privacidade.** O texto e o título nunca vão para os logs (só ids e contagens) e o serviço de voz não grava nada em disco nem acessa a rede.
@@ -149,7 +149,7 @@ bash scripts/backup.sh /caminho/dos/backups            # cria appodcast-AAAAMMDD
 bash scripts/backup.sh --keep 14 /caminho/dos/backups  # e mantém só os 14 mais recentes
 ```
 
-Cada backup tem `db.sql.gz` (pg_dump feito dentro do container), `media.tar.gz` e `MANIFEST.txt` (data, commit, tamanhos e sha256). O script confere a integridade antes de concluir e não deixa backup pela metade. Ele não imprime segredos, mas **o backup contém todos os seus dados e o hash da senha**: guarde em local protegido.
+Cada backup tem `db.sql.gz` (pg_dump feito dentro do container), `media.tar.gz` e `MANIFEST.txt` (data, commit, tamanhos e sha256). O script confere a integridade antes de concluir e não deixa backup pela metade. Ele não imprime segredos, mas **o backup contém todos os seus dados, o hash da senha do painel e o endereço secreto do feed RSS (em texto puro)**: trate cada backup como um segredo (disco protegido, cópia fora de casa criptografada, nunca em pasta compartilhada).
 
 Backup diário às 03:30 com `cron` (`crontab -e` do usuário que roda o Docker), mantendo 14. O `cd` é necessário (o compose precisa achar o `docker-compose.yml` e o `.env`); o log fica na sua home:
 
@@ -169,7 +169,16 @@ bash scripts/restore.sh /caminho/dos/backups/appodcast-20261128-0330
 
 O script valida os arquivos e os sha256, mostra o que será sobrescrito e exige que você digite `restaurar`. Ele para `api` e `gateway`, restaura o banco e a mídia e sobe a stack de novo. Depois de restaurar em uma máquina nova, a senha do painel é a que existia no backup. O `.env` não faz parte do backup: guarde uma cópia dele à parte.
 
+**Depois de QUALQUER restauração, abra Ajustes e clique em "Gerar novo endereço" se o endereço do feed já foi revogado ou vazou alguma vez.** Um backup antigo traz de volta o endereço que valia na época dele, inclusive um que você já tinha revogado (o `restore.sh` repete esse lembrete no fim). Depois de gerar o novo, atualize os apps de podcast.
+
+Backups de versões anteriores do app restauram normalmente em uma versão mais nova: o `restore.sh` recria o schema do banco dentro da mesma transação (se algo falhar, nada do banco muda) e a API aplica no start as migrações que o backup ainda não tinha. O inverso (backup novo em código antigo) não é suportado.
+
 Testar os scripts (usa o projeto compose descartável `appodcast-backup-test`, porta 18081): `npm run test:backup`.
+
+## Notas de segurança
+
+- **Mutações só do próprio site.** Toda requisição que altera algo em `/api/` (POST, PUT, PATCH, DELETE) é recusada com 403 quando o navegador informa `Sec-Fetch-Site` diferente de `same-origin` ou `none` (ou seja, vinda de outro site), antes de ler o corpo ou autenticar. Sem o cabeçalho (curl, scripts, navegadores antigos) a requisição passa como antes. É uma camada a mais além do cookie `SameSite` e de exigir JSON; o painel e o PWA, que falam com a API na mesma origem, não são afetados.
+- **Gateway: não suba o `error_log` acima de `notice`.** Em `debug`/`info` o nginx registra linhas de requisição inválidas (por exemplo, `GET /feed/<token>` malformado) e o token do feed iria para o log. A rota `/feed/` já desliga `access_log` e manda o `error_log` para `/dev/null`; o log global deve continuar em `notice` ou mais quieto.
 
 ## Atualizar
 
@@ -202,6 +211,8 @@ npm run smoke:compose    # stack completa em projeto descartável (porta 18080)
 npm run test:backup      # backup/restauração ponta a ponta (porta 18081)
 npm run e2e              # Playwright com o Chrome/Edge do sistema (porta 18082)
 ```
+
+**Não rode a suíte da API em paralelo no mesmo banco.** Os testes da API compartilham um único Postgres (`podcast_test`) e limpam as tabelas entre os casos: duas execuções ao mesmo tempo (dois terminais, ou o `npm test` junto de um `vitest` avulso) se atrapalham e geram falhas que não são reais. Rode uma de cada vez. Os limites do feed (`FEED_RATE_LIMIT_MAX` e `FEED_RATE_LIMIT_WINDOW_MS`) também podem ser definidos no `.env`: o compose os repassa à API, e vazio vale o padrão.
 
 ## Limitações conhecidas
 
