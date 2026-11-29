@@ -27,6 +27,8 @@ export interface EpisodeDTO {
   createdAt: string;
   progress: ProgressDTO | null;
   listenStatus: ListenStatus;
+  /** "Ouvir depois" (nos downloads offline antigos o campo pode faltar: tratar como false). */
+  favorite: boolean;
   /** Só na listagem com `q`, quando o termo casa nas notas (e não no título/descrição): trecho em texto simples. */
   matchSnippet?: string;
   /** Só em episódio gerado a partir de texto ainda em processamento: blocos sintetizados / total. */

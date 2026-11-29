@@ -172,34 +172,39 @@ check_roundtrip() {
 check_roundtrip
 
 # --- CROSS-VERSION: backup de um schema ANTIGO restaurado sobre o schema ATUAL ---
-# Um dump feito antes das migracoes 0002 (feed_settings) e 0003 (tts_jobs, com FK para episodes)
-# nao menciona essas tabelas. O restore deve recriar o schema na mesma transacao e a API deve
+# Um dump feito antes das migracoes 0002 (feed_settings), 0003 (tts_jobs, com FK para episodes),
+# 0004 (episodes.restore_state) e 0005 (episodes.favorite/favorited_at) nao menciona essas
+# tabelas/colunas. O restore deve recriar o schema na mesma transacao e a API deve
 # reaplicar as migracoes que faltam no start.
 psqlc() { dc exec -T postgres psql -U podcast -d podcast -tA -v ON_ERROR_STOP=1 "$@"; }
 tables_present() { psqlc -c "select count(*) from pg_tables where schemaname='public' and tablename in ('tts_jobs','feed_settings')" | tr -d '\r '; }
+fav_cols() { psqlc -c "select count(*) from information_schema.columns where table_name='episodes' and column_name in ('restore_state','favorite','favorited_at')" | tr -d ' '; }
 journal_rows() { psqlc -c 'select count(*) from drizzle.__drizzle_migrations' | tr -d '\r '; }
 
 FULL_ROWS=$(journal_rows)
-[ "$FULL_ROWS" -ge 4 ] || fail "diario de migracoes com poucas linhas ($FULL_ROWS)"
+[ "$FULL_ROWS" -ge 6 ] || fail "diario de migracoes com poucas linhas ($FULL_ROWS)"
 [ "$(tables_present)" = 2 ] || fail 'schema atual deveria ter tts_jobs e feed_settings'
-# volta o banco a como era na fase 1: sem as duas tabelas e sem as duas ultimas migracoes no diario
-psqlc -c 'DROP TABLE tts_jobs; DROP TABLE feed_settings; DELETE FROM drizzle.__drizzle_migrations WHERE id IN (SELECT id FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 2)' >/dev/null \
+[ "$(fav_cols)" = 3 ] || fail 'schema atual deveria ter restore_state, favorite e favorited_at'
+# volta o banco a como era na fase 1: sem as duas tabelas, sem as tres colunas e sem as quatro ultimas migracoes no diario
+psqlc -c 'DROP TABLE tts_jobs; DROP TABLE feed_settings; ALTER TABLE episodes DROP COLUMN restore_state, DROP COLUMN favorite, DROP COLUMN favorited_at; DELETE FROM drizzle.__drizzle_migrations WHERE id IN (SELECT id FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 4)' >/dev/null \
   || fail 'nao consegui simular o schema antigo'
 [ "$(tables_present)" = 0 ] || fail 'schema antigo ainda tem tts_jobs/feed_settings'
-[ "$(journal_rows)" = "$((FULL_ROWS - 2))" ] || fail 'diario nao perdeu as 2 migracoes'
+[ "$(fav_cols)" = 0 ] || fail 'schema antigo ainda tem as colunas novas'
+[ "$(journal_rows)" = "$((FULL_ROWS - 4))" ] || fail 'diario nao perdeu as 4 migracoes'
 BKP_OLD="$TMPD/backups-old"
 bash "$ROOT/scripts/backup.sh" "$BKP_OLD" > "$TMPD/backup-old.log" 2>&1 || { cat "$TMPD/backup-old.log" >&2; fail 'backup.sh (schema antigo) falhou'; }
 BDIR_OLD=$(find "$BKP_OLD" -mindepth 1 -maxdepth 1 -type d -name 'appodcast-*' | head -1)
 [ -n "$BDIR_OLD" ] || fail 'backup antigo nao criado'
-if gzip -dc "$BDIR_OLD/db.sql.gz" | grep -q -e 'tts_jobs' -e 'feed_settings'; then fail 'o dump antigo nao deveria conhecer tts_jobs/feed_settings'; fi
-ok 'backup de schema antigo criado (sem tts_jobs/feed_settings, diario com 2 migracoes a menos)'
+if gzip -dc "$BDIR_OLD/db.sql.gz" | grep -q -e 'tts_jobs' -e 'feed_settings' -e 'favorited_at'; then fail 'o dump antigo nao deveria conhecer tts_jobs/feed_settings/favorited_at'; fi
+ok 'backup de schema antigo criado (sem tts_jobs/feed_settings/favorited_at, diario com 4 migracoes a menos)'
 
 # volta ao schema atual: reiniciar a API roda o migrador
 dc restart api >/dev/null 2>&1 || fail 'reiniciar a api'
 wait_health
 [ "$(tables_present)" = 2 ] || fail 'o migrador nao recriou tts_jobs/feed_settings ao reiniciar a api'
 [ "$(journal_rows)" = "$FULL_ROWS" ] || fail 'diario nao voltou ao tamanho cheio'
-ok 'schema atual de volta (migrador reaplicou 0002/0003)'
+[ "$(fav_cols)" = 3 ] || fail 'o migrador nao recriou restore_state/favorite/favorited_at'
+ok 'schema atual de volta (migrador reaplicou 0002 a 0005)'
 
 # controle negativo: SEM recriar o schema, o dump antigo falha neste banco e a transacao desfaz tudo
 if gzip -dc "$BDIR_OLD/db.sql.gz" | dc exec -T postgres psql -U podcast -d podcast -q -v ON_ERROR_STOP=1 --single-transaction -f - > "$TMPD/neg.out" 2>&1; then
@@ -215,8 +220,15 @@ grep -q 'Gerar novo endereco' "$TMPD/restore-old.log" || fail 'restore.sh nao le
 wait_health
 [ "$(tables_present)" = 2 ] || fail 'apos restaurar o backup antigo, a api nao recriou tts_jobs/feed_settings'
 [ "$(journal_rows)" = "$FULL_ROWS" ] || fail 'diario de migracoes incompleto apos restaurar o backup antigo'
-ok 'backup antigo restaurado; a API reaplicou 0002/0003 (\dt: tts_jobs e feed_settings de volta)'
+[ "$(fav_cols)" = 3 ] || fail 'apos restaurar o backup antigo, a api nao recriou as colunas favorite/favorited_at'
+ok 'backup antigo restaurado; a API reaplicou 0002 a 0005 (tts_jobs, feed_settings e colunas de favoritos de volta)'
 check_roundtrip
+# favoritos sobre dados restaurados de um backup antigo: coluna nova vale false e o PATCH funciona
+expect 200 'episodios (favorite)' GET "$BASE/api/episodes?includeDrafts=true" -H "Cookie: $COOKIE"
+grep -q '"favorite":false' "$TMPD/body" || fail "episodio restaurado deveria ter favorite=false: $(head -c 300 "$TMPD/body")"
+expect 200 'favoritar' PATCH "$BASE/api/episodes/$EP_ID" -H "Cookie: $COOKIE" -H 'Content-Type: application/json' -d '{"favorite":true}'
+grep -q '"favorite":true' "$TMPD/body" || fail "PATCH favorite nao respondeu favorite=true: $(head -c 300 "$TMPD/body")"
+ok 'favoritos: backup antigo restaurado fica com favorite=false e aceita favoritar'
 expect 200 'feed settings (tabela recriada)' GET "$BASE/api/feed/settings" -H "Cookie: $COOKIE"
 ok 'cross-version: episodio, audio e progresso intactos e o feed funciona'
 

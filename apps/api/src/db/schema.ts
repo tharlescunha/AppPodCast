@@ -68,6 +68,9 @@ export const episodes = pgTable(
     audioVersion: text('audio_version').notNull().default('1'),
     /** Estado a restaurar quando a conversão de um áudio trocado terminar (nulo: `draft`). */
     restoreState: text('restore_state', { enum: ['draft', 'published'] }),
+    /** "Ouvir depois": marcado pelo dono; `favoritedAt` ordena a seção (mais recente primeiro). */
+    favorite: boolean('favorite').notNull().default(false),
+    favoritedAt: timestamp('favorited_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -76,6 +79,7 @@ export const episodes = pgTable(
     index('episodes_state_idx').on(t.state),
     index('episodes_topic_order_idx').on(t.topicId, t.order),
     index('episodes_created_at_idx').on(t.createdAt),
+    index('episodes_favorited_at_idx').on(t.favoritedAt).where(sql`${t.favorite}`),
   ],
 );
 

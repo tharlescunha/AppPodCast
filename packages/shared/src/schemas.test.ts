@@ -48,6 +48,17 @@ describe('schemas', () => {
     expect(uploadCompleteSchema.safeParse({ resetProgress: 'sim' }).success).toBe(false);
     expect(uploadCompleteSchema.parse({ replaceEpisodeId: id }).resetProgress).toBeUndefined();
   });
+  it('episodeUpdateSchema aceita favorite sozinho e só booleano', () => {
+    expect(episodeUpdateSchema.safeParse({ favorite: true }).success).toBe(true);
+    expect(episodeUpdateSchema.safeParse({ favorite: false }).success).toBe(true);
+    expect(episodeUpdateSchema.safeParse({ favorite: 'true' }).success).toBe(false);
+    expect(episodeUpdateSchema.safeParse({ favorite: null }).success).toBe(false);
+  });
+  it('episodeUpdateSchema é estrito: chaves desconhecidas são recusadas', () => {
+    expect(episodeUpdateSchema.safeParse({ favorite: true, extra: 1 }).success).toBe(false);
+    expect(episodeUpdateSchema.safeParse({ title: 'ok', bogus: true }).success).toBe(false);
+    expect(episodeUpdateSchema.safeParse({}).success).toBe(true);
+  });
   it('PART_SIZE é 20 MiB', () => {
     expect(PART_SIZE).toBe(20971520);
   });

@@ -22,13 +22,17 @@ export const topicInputSchema = z.object({
   description: text().pipe(z.string().max(2000)).optional(),
 });
 
-export const episodeUpdateSchema = z.object({
-  title: maxChars(200).refine((v) => v.length >= 1, { message: 'Obrigatório' }).optional(),
-  description: text().pipe(z.string().max(5000)).optional(),
-  notes: text().pipe(z.string().max(100000)).optional(),
-  topicId: z.string().uuid().nullable().optional(),
-  state: z.enum(['draft', 'published']).optional(),
-});
+export const episodeUpdateSchema = z
+  .object({
+    title: maxChars(200).refine((v) => v.length >= 1, { message: 'Obrigatório' }).optional(),
+    description: text().pipe(z.string().max(5000)).optional(),
+    notes: text().pipe(z.string().max(100000)).optional(),
+    topicId: z.string().uuid().nullable().optional(),
+    state: z.enum(['draft', 'published']).optional(),
+    /** "Ouvir depois": aceito sozinho em qualquer estado do episódio. */
+    favorite: z.boolean().optional(),
+  })
+  .strict();
 
 export const progressInputSchema = z.object({
   positionSeconds: z.number().min(0),

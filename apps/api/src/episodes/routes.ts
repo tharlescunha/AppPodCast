@@ -31,6 +31,7 @@ const listQuerySchema = z.object({
   topicId: z.union([z.literal('none'), z.string().uuid()]).optional(),
   q: z.string().max(200).optional(),
   includeDrafts: z.enum(['true', 'false']).optional(),
+  favorite: z.enum(['true', 'false']).optional(),
 });
 // só estado e contadores do job de voz (nunca o texto, que pode ter dezenas de KB por linha)
 const ttsJobFields = {
@@ -67,13 +68,14 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/episodes', auth, async (req, reply) => {
     const parsed = listQuerySchema.safeParse(req.query);
     if (!parsed.success) return validationError(reply, parsed.error);
-    const { status, topicId, q, includeDrafts } = parsed.data;
+    const { status, topicId, q, includeDrafts, favorite } = parsed.data;
 
     const conds: SQL[] = [];
     if (includeDrafts !== 'true') conds.push(eq(episodes.state, 'published'));
     if (topicId === 'none') conds.push(sql`${episodes.topicId} is null`);
     else if (topicId) conds.push(eq(episodes.topicId, topicId));
     if (status) conds.push(statusCondition(status));
+    if (favorite === 'true') conds.push(eq(episodes.favorite, true));
     const term = q?.trim();
     const pattern = term ? `%${escapeLike(term)}%` : null;
     if (term) {
@@ -99,7 +101,11 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
       .leftJoin(ttsJobs, eq(ttsJobs.episodeId, episodes.id))
       .where(conds.length ? and(...conds) : undefined)
       .orderBy(
-        ...(byTopic ? [asc(episodes.order), desc(episodes.createdAt)] : [desc(episodes.createdAt)]),
+        ...(favorite === 'true'
+          ? [sql`${episodes.favoritedAt} desc nulls last`, desc(episodes.createdAt)]
+          : byTopic
+            ? [asc(episodes.order), desc(episodes.createdAt)]
+            : [desc(episodes.createdAt)]),
       );
     return {
       items: rows.map((r) => {
@@ -156,7 +162,19 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
         message: 'O episódio ainda não está pronto para ser publicado.',
       });
     }
-    const patch: Partial<typeof episodes.$inferInsert> = { updatedAt: new Date() };
+    // favoritar só marca o episódio: não mexe em updatedAt nem exige estado pronto
+    const onlyFavorite = d.favorite !== undefined && Object.keys(d).length === 1;
+    const patch: Partial<Omit<typeof episodes.$inferInsert, 'favoritedAt'>> & {
+      favoritedAt?: SQL | null;
+    } = onlyFavorite ? {} : { updatedAt: new Date() };
+    if (d.favorite === true) {
+      patch.favorite = true;
+      // já favorito: mantém o instante original
+      patch.favoritedAt = sql`coalesce(${episodes.favoritedAt}, now())`;
+    } else if (d.favorite === false) {
+      patch.favorite = false;
+      patch.favoritedAt = null;
+    }
     if (d.title !== undefined) patch.title = d.title;
     if (d.description !== undefined) patch.description = d.description;
     if (d.notes !== undefined) patch.notes = d.notes;

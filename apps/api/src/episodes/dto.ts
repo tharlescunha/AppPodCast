@@ -41,6 +41,7 @@ export function toEpisodeDTO(
     createdAt: row.createdAt.toISOString(),
     progress: progressRow ? toProgressDTO(progressRow) : null,
     listenStatus: listenStatus(progressRow, row.durationSeconds),
+    favorite: row.favorite,
     ...(ttsProgress ? { ttsProgress } : {}),
   };
 }

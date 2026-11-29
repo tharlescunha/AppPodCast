@@ -468,6 +468,143 @@ describe('episódios', () => {
     expect((await get(`/api/episodes/${own.id}`)).json().coverUrl).toMatch(/v=\d+$/);
   });
 
+  describe('favoritos (Ouvir depois)', () => {
+    const fav = async (id: string, value: boolean) => patch(id, { favorite: value });
+    const row = async (id: string) =>
+      (await db().select().from(episodes).where(eq(episodes.id, id)))[0]!;
+
+    it('PATCH só com favorite é aceito em qualquer estado e não mexe em mais nada', async () => {
+      for (const state of ['uploading', 'processing', 'draft', 'published', 'error'] as const) {
+        const e = await ep({ state, title: `T-${state}` });
+        const before = await row(e.id);
+        const res = await fav(e.id, true);
+        expect(res.statusCode, state).toBe(200);
+        expect(res.json().favorite).toBe(true);
+        expect(res.json().title).toBe(`T-${state}`);
+        const after = await row(e.id);
+        expect(after.favorite).toBe(true);
+        expect(after.favoritedAt).toBeInstanceOf(Date);
+        expect(after.state).toBe(state);
+        expect(after.updatedAt.getTime()).toBe(before.updatedAt.getTime());
+      }
+    });
+
+    it('favoritar de novo mantém o favorited_at original; desfavoritar limpa e é idempotente', async () => {
+      const e = await ep();
+      expect((await fav(e.id, true)).statusCode).toBe(200);
+      const first = (await row(e.id)).favoritedAt!;
+      await new Promise((r) => setTimeout(r, 15));
+      expect((await fav(e.id, true)).statusCode).toBe(200);
+      expect((await row(e.id)).favoritedAt!.getTime()).toBe(first.getTime());
+      const off = await fav(e.id, false);
+      expect(off.json().favorite).toBe(false);
+      expect((await row(e.id)).favoritedAt).toBeNull();
+      expect((await fav(e.id, false)).json().favorite).toBe(false);
+      expect((await row(e.id)).favoritedAt).toBeNull();
+      await fav(e.id, true);
+      expect((await row(e.id)).favoritedAt!.getTime()).toBeGreaterThan(first.getTime());
+    });
+
+    it('chaves extras ou tipo errado → 422; id inexistente → 404; sem login → 401', async () => {
+      const e = await ep();
+      expect((await patch(e.id, { favorite: true, bogus: 1 })).statusCode).toBe(422);
+      expect((await patch(e.id, { favorite: 'sim' })).statusCode).toBe(422);
+      expect((await patch(e.id, { favorite: null })).statusCode).toBe(422);
+      expect((await row(e.id)).favorite).toBe(false);
+      expect((await fav('00000000-0000-4000-8000-000000000001', true)).statusCode).toBe(404);
+      const anon = await t.app.inject({
+        method: 'PATCH',
+        url: `/api/episodes/${e.id}`,
+        payload: { favorite: true },
+      });
+      expect(anon.statusCode).toBe(401);
+    });
+
+    it('favorite junto com outros campos aplica tudo (estado ainda guardado por 409)', async () => {
+      const e = await ep({ state: 'draft' });
+      const res = await patch(e.id, { favorite: true, title: 'Novo' });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ favorite: true, title: 'Novo' });
+      const p = await ep({ state: 'processing' });
+      expect((await patch(p.id, { favorite: true, state: 'published' })).statusCode).toBe(409);
+      expect((await row(p.id)).favorite).toBe(false);
+    });
+
+    it('DTO traz favorite na lista, no detalhe e no padrão false', async () => {
+      const a = await ep({ title: 'A' });
+      const b = await ep({ title: 'B' });
+      await fav(a.id, true);
+      const items = (await list()) as unknown as { id: string; favorite: boolean }[];
+      expect(items.find((i) => i.id === a.id)?.favorite).toBe(true);
+      expect(items.find((i) => i.id === b.id)?.favorite).toBe(false);
+      expect((await get(`/api/episodes/${a.id}`)).json().favorite).toBe(true);
+      expect((await get(`/api/episodes/${b.id}`)).json().favorite).toBe(false);
+    });
+
+    it('GET ?favorite=true filtra e combina com q, topicId e status; só publicados', async () => {
+      const [topic] = await db().insert(topics).values({ name: 'Tema' }).returning();
+      const a = await ep({ title: 'Café forte', topicId: topic!.id });
+      const b = await ep({ title: 'Café fraco' });
+      const c = await ep({ title: 'Chá', topicId: topic!.id });
+      const d = await ep({ title: 'Rascunho favorito', state: 'draft' });
+      for (const x of [a, b, c, d]) await fav(x.id, true);
+      await db().insert(progress).values({ episodeId: a.id, positionSeconds: 10 });
+      const titles = async (qs: string) => (await list(qs)).map((e) => e.title).sort();
+      expect(await titles('?favorite=true')).toEqual(['Café forte', 'Café fraco', 'Chá']);
+      expect(await titles('?favorite=true&q=cafe')).toEqual(['Café forte', 'Café fraco']);
+      expect(await titles(`?favorite=true&topicId=${topic!.id}`)).toEqual(['Café forte', 'Chá']);
+      expect(await titles('?favorite=true&status=inprogress')).toEqual(['Café forte']);
+      expect(await titles('?favorite=true&includeDrafts=true')).toContain('Rascunho favorito');
+      await fav(b.id, false);
+      expect(await titles('?favorite=true')).toEqual(['Café forte', 'Chá']);
+      expect((await get('/api/episodes?favorite=talvez')).statusCode).toBe(422);
+    });
+
+    it('a lista favorita sai do mais recente favoritado para o mais antigo', async () => {
+      const a = await ep({ title: 'A' });
+      const b = await ep({ title: 'B' });
+      const c = await ep({ title: 'C' });
+      for (const x of [b, c, a]) {
+        await fav(x.id, true);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect((await list('?favorite=true')).map((e) => e.title)).toEqual(['A', 'C', 'B']);
+    });
+
+    it('home.favorites: só publicados, no máximo 10, mais recentes primeiro; demais campos intactos', async () => {
+      const home = async () =>
+        (await get('/api/home')).json() as {
+          favorites: { id: string; title: string; favorite: boolean }[];
+          newest: { id: string; favorite: boolean }[];
+          noTopicCount: number;
+        };
+      expect((await home()).favorites).toEqual([]);
+      const rows: Awaited<ReturnType<typeof ep>>[] = [];
+      for (let i = 0; i < 12; i++) rows.push(await ep({ title: `E${i}` }));
+      const hidden = await ep({ title: 'Rascunho', state: 'draft' });
+      await fav(hidden.id, true);
+      for (const r of rows) {
+        await fav(r.id, true);
+        await new Promise((x) => setTimeout(x, 5));
+      }
+      const h = await home();
+      expect(h.favorites).toHaveLength(10);
+      expect(h.favorites.map((f) => f.title)).toEqual(rows.slice(2).reverse().map((r) => r.title));
+      expect(h.favorites.every((f) => f.favorite)).toBe(true);
+      expect(h.favorites.some((f) => f.title === 'Rascunho')).toBe(false);
+      expect(h.newest.every((n) => typeof n.favorite === 'boolean')).toBe(true);
+      expect(h.noTopicCount).toBe(12);
+    });
+
+    it('DELETE de um favorito o remove de tudo', async () => {
+      const e = await ep();
+      await fav(e.id, true);
+      const del = await t.app.inject({ method: 'DELETE', url: `/api/episodes/${e.id}`, headers: { cookie } });
+      expect(del.statusCode).toBe(204);
+      expect((await list('?favorite=true')).length).toBe(0);
+    });
+  });
+
   it('GET /api/episodes/:id: 404 para id inexistente ou inválido', async () => {
     expect((await get('/api/episodes/00000000-0000-4000-8000-000000000009')).statusCode).toBe(404);
     expect((await get('/api/episodes/abc')).statusCode).toBe(404);

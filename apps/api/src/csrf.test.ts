@@ -80,6 +80,11 @@ describe('guard Sec-Fetch-Site nas mutações de /api/', () => {
     }
     const patch = await send('PATCH', `/api/episodes/${epId}`, 'same-origin', { payload: { title: 'Novo' } });
     expect(patch.statusCode).toBe(200);
+    const fav = await send('PATCH', `/api/episodes/${epId}`, 'same-origin', { payload: { favorite: true } });
+    expect(fav.statusCode).toBe(200);
+    expect(fav.json().favorite).toBe(true);
+    const favCross = await send('PATCH', `/api/episodes/${epId}`, 'cross-site', { payload: { favorite: false } });
+    expect(favCross.statusCode).toBe(403);
     const out = await send('POST', '/api/auth/logout', 'same-origin');
     expect(out.statusCode).not.toBe(403);
   });
