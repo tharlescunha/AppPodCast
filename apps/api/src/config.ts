@@ -44,6 +44,13 @@ const envSchema = z.object({
   // Origem pública (ex.: https://podcast.seudominio.com) usada nas URLs do feed. Vazio = deduzir
   // de Host / X-Forwarded-Proto.
   PUBLIC_BASE_URL: z.string().optional(),
+  // Texto para áudio (opcional): origem do serviço `tts` (ex.: http://tts:5002). Vazio = recurso
+  // desligado. TTS_TIMEOUT_MS é o tempo limite de CADA bloco de texto sintetizado.
+  TTS_URL: z.string().optional(),
+  TTS_TIMEOUT_MS: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.coerce.number().int().min(1000).default(120_000),
+  ),
 });
 
 export interface Config {
@@ -68,6 +75,28 @@ export interface Config {
   feedRateLimitWindowMs: number;
   /** Origem pública normalizada (sem barra final); undefined = deduzir de Host/X-Forwarded-Proto. */
   publicBaseUrl?: string;
+  /** Origem do serviço de voz (sem barra final); undefined = texto para áudio desligado. */
+  ttsUrl?: string;
+  /** Tempo limite por bloco sintetizado. */
+  ttsTimeoutMs: number;
+}
+
+/** Valida TTS_URL: origem http(s) sem credenciais, caminho, query ou fragmento. Vazio → undefined. */
+export function parseTtsUrl(raw: string | undefined): string | undefined {
+  const v = raw?.trim();
+  if (!v) return undefined;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new Error('TTS_URL: não é uma URL válida (ex.: http://tts:5002)');
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('TTS_URL: deve começar com http:// ou https://');
+  if (u.username || u.password) throw new Error('TTS_URL: não pode conter usuário/senha');
+  if (u.search || u.hash || v.includes('?') || v.includes('#') || u.pathname !== '/') {
+    throw new Error('TTS_URL: informe só a origem, sem caminho, query nem fragmento (ex.: http://tts:5002)');
+  }
+  return u.origin;
 }
 
 /**
@@ -158,6 +187,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   } catch (err) {
     throw new Error(`Configuração inválida (variáveis de ambiente): ${(err as Error).message}`);
   }
+  let ttsUrl: string | undefined;
+  try {
+    ttsUrl = parseTtsUrl(e.TTS_URL);
+  } catch (err) {
+    throw new Error(`Configuração inválida (variáveis de ambiente): ${(err as Error).message}`);
+  }
   if (env.NODE_ENV === 'production') {
     const problemas: string[] = [];
     const isPlaceholder = (v: string) => v.trim().toLowerCase().startsWith(PLACEHOLDER_PREFIX);
@@ -194,5 +229,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     feedRateLimitMax: e.FEED_RATE_LIMIT_MAX,
     feedRateLimitWindowMs: e.FEED_RATE_LIMIT_WINDOW_MS,
     publicBaseUrl,
+    ttsUrl,
+    ttsTimeoutMs: e.TTS_TIMEOUT_MS,
   };
 }

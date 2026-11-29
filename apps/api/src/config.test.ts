@@ -125,3 +125,26 @@ describe('PUBLIC_BASE_URL', () => {
     expect(() => cfg(undefined, { FEED_RATE_LIMIT_MAX: '0' })).toThrow(/FEED_RATE_LIMIT_MAX/);
   });
 });
+
+describe('TTS_URL / TTS_TIMEOUT_MS', () => {
+  const cfg = (env: Record<string, string>) => loadConfig({ ...base, DATABASE_URL: 'postgres://x', ...env });
+  it('vazio ou ausente desliga o recurso; timeout padrão de 120 s', () => {
+    expect(cfg({}).ttsUrl).toBeUndefined();
+    expect(cfg({ TTS_URL: '' }).ttsUrl).toBeUndefined();
+    expect(cfg({ TTS_URL: '  ' }).ttsUrl).toBeUndefined();
+    expect(cfg({}).ttsTimeoutMs).toBe(120000);
+  });
+  it('normaliza a origem (sem barra final) e lê o timeout', () => {
+    expect(cfg({ TTS_URL: 'http://tts:5002/' }).ttsUrl).toBe('http://tts:5002');
+    expect(cfg({ TTS_URL: ' http://127.0.0.1:5002 ', TTS_TIMEOUT_MS: '5000' })).toMatchObject({
+      ttsUrl: 'http://127.0.0.1:5002',
+      ttsTimeoutMs: 5000,
+    });
+  });
+  it('recusa URL inválida, esquema errado, caminho, credenciais e timeout inválido', () => {
+    for (const v of ['tts:5002', 'ftp://tts', 'http://tts:5002/x', 'http://u:p@tts:5002', 'http://tts?x=1']) {
+      expect(() => cfg({ TTS_URL: v }), v).toThrow(/TTS_URL/);
+    }
+    for (const v of ['0', '-5', 'abc', '999']) expect(() => cfg({ TTS_TIMEOUT_MS: v }), v).toThrow(/TTS_TIMEOUT_MS/);
+  });
+});

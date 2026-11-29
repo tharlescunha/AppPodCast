@@ -29,6 +29,8 @@ export interface EpisodeDTO {
   listenStatus: ListenStatus;
   /** Só na listagem com `q`, quando o termo casa nas notas (e não no título/descrição): trecho em texto simples. */
   matchSnippet?: string;
+  /** Só em episódio gerado a partir de texto ainda em processamento: blocos sintetizados / total. */
+  ttsProgress?: { done: number; total: number };
 }
 
 export interface TopicDTO {
@@ -55,4 +57,18 @@ export interface FeedSettingsDTO {
   baseUrl: string;
   /** true quando a base vem de PUBLIC_BASE_URL (a deduzida pode estar errada atrás de proxies). */
   baseUrlConfigured: boolean;
+}
+
+export interface TtsVoiceDTO {
+  id: string;
+  name: string;
+}
+
+/** `GET /api/tts/status`: nunca é erro; `available: false` quando o serviço `tts` não está no ar. */
+export interface TtsStatusDTO {
+  available: boolean;
+  voices?: TtsVoiceDTO[];
+  limits: { maxChars: number };
+  /** Presente quando indisponível: como habilitar. */
+  hint?: string;
 }

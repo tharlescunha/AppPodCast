@@ -45,6 +45,7 @@ export async function createTestApp(
     loginRateLimitWindowMs: 60_000,
     feedRateLimitMax: 30,
     feedRateLimitWindowMs: 600_000,
+    ttsTimeoutMs: 120_000,
     ...overrides,
   };
   const app = await buildApp(config, buildOpts);

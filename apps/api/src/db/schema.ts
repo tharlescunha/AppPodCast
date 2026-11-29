@@ -13,6 +13,7 @@ import {
 } from 'drizzle-orm/pg-core';
 
 export const episodeStates = ['uploading', 'processing', 'draft', 'published', 'error'] as const;
+export const ttsJobStatuses = ['queued', 'running', 'done', 'error'] as const;
 
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
 
@@ -112,4 +113,29 @@ export const feedSettings = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [check('feed_settings_single_row', sql`${t.id} = 1`)],
+);
+
+/**
+ * Texto para áudio: um job por episódio gerado a partir de texto (some junto com o episódio).
+ * `text` guarda o roteiro original (Markdown) até o job terminar; depois é esvaziado.
+ * O worker de conversão só pega o episódio quando o job está `done`.
+ */
+export const ttsJobs = pgTable(
+  'tts_jobs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    episodeId: uuid('episode_id')
+      .notNull()
+      .unique()
+      .references(() => episodes.id, { onDelete: 'cascade' }),
+    voice: text('voice').notNull(),
+    text: text('text').notNull(),
+    totalChunks: integer('total_chunks').notNull().default(0),
+    doneChunks: integer('done_chunks').notNull().default(0),
+    status: text('status', { enum: ttsJobStatuses }).notNull().default('queued'),
+    error: text('error'),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('tts_jobs_status_idx').on(t.status, t.createdAt)],
 );

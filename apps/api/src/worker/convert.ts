@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, ne, notExists } from 'drizzle-orm';
 import type { Config } from '../config.js';
 import type { Db } from '../db/client.js';
-import { episodes } from '../db/schema.js';
+import { episodes, ttsJobs } from '../db/schema.js';
 import { probeAudio } from '../uploads/probe.js';
 
 export interface ConvertWorkerOptions {
@@ -108,7 +108,18 @@ export function startConvertWorker(
     const [ep] = await db
       .select()
       .from(episodes)
-      .where(eq(episodes.state, 'processing'))
+      .where(
+        and(
+          eq(episodes.state, 'processing'),
+          // episódio de texto para áudio só entra aqui quando o job de voz terminou (WAV pronto)
+          notExists(
+            db
+              .select({ one: ttsJobs.id })
+              .from(ttsJobs)
+              .where(and(eq(ttsJobs.episodeId, episodes.id), ne(ttsJobs.status, 'done'))),
+          ),
+        ),
+      )
       .orderBy(asc(episodes.createdAt), asc(episodes.id))
       .limit(1);
     if (!ep) return 0;

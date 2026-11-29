@@ -11,6 +11,7 @@ import { topicRoutes } from './topics/routes.js';
 import { feedRoutes, registerFeedGuards, uniformNotFound } from './feed/routes.js';
 import { isFeedPath, redactFeedUrl, scrubFeedText } from './feed/token.js';
 import { audioRoutes } from './media/audio-route.js';
+import { ttsRoutes } from './tts/routes.js';
 import { uploadRoutes } from './uploads/routes.js';
 import { createDb, type Db } from './db/client.js';
 
@@ -101,6 +102,7 @@ export async function buildApp(config: Config, buildOpts: BuildAppOptions = {}):
   await topicRoutes(app);
   await episodeRoutes(app);
   await uploadRoutes(app);
+  await ttsRoutes(app);
   await audioRoutes(app);
   await feedRoutes(app);
   await progressRoutes(app);

@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MAX_CHARS = 4000
 MAX_BODY_BYTES = 64 * 1024  # 4000 caracteres em UTF-8 + folga de JSON
 DEFAULT_TIMEOUT_S = 120.0
+DEFAULT_VOICE = 'pt_BR-faber-medium'
 
 NAMES = {
     'pt_BR-faber-medium': 'Faber (português do Brasil)',
@@ -42,7 +43,8 @@ class PiperEngine:
 
         self.voices = {}
         self.info = []
-        for name in sorted(os.listdir(voices_dir)):
+        # voz padrao (a primeira da lista) primeiro; as demais em ordem alfabetica
+        for name in sorted(os.listdir(voices_dir), key=lambda n: (n != DEFAULT_VOICE + '.onnx', n)):
             if not name.endswith('.onnx'):
                 continue
             vid = name[: -len('.onnx')]

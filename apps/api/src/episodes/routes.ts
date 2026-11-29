@@ -14,7 +14,8 @@ import {
   saveCover,
   type CoverSize,
 } from '../covers/images.js';
-import { episodes, progress, topics } from '../db/schema.js';
+import { episodes, progress, topics, ttsJobs } from '../db/schema.js';
+import { requeueTtsJob } from '../tts/jobs.js';
 import { toEpisodeDTO } from './dto.js';
 import { statusCondition } from './queries.js';
 
@@ -31,6 +32,12 @@ const listQuerySchema = z.object({
   q: z.string().max(200).optional(),
   includeDrafts: z.enum(['true', 'false']).optional(),
 });
+// só estado e contadores do job de voz (nunca o texto, que pode ter dezenas de KB por linha)
+const ttsJobFields = {
+  status: ttsJobs.status,
+  doneChunks: ttsJobs.doneChunks,
+  totalChunks: ttsJobs.totalChunks,
+};
 const reorderSchema = z.object({ episodeIds: z.array(z.string().uuid()) });
 
 function validationError(reply: FastifyReply, error: z.ZodError) {
@@ -48,12 +55,13 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
 
   async function loadDto(id: string) {
     const [r] = await db
-      .select({ episode: episodes, progress, topicCover: topics.coverPath })
+      .select({ episode: episodes, progress, topicCover: topics.coverPath, ttsJob: ttsJobFields })
       .from(episodes)
       .leftJoin(progress, eq(progress.episodeId, episodes.id))
       .leftJoin(topics, eq(topics.id, episodes.topicId))
+      .leftJoin(ttsJobs, eq(ttsJobs.episodeId, episodes.id))
       .where(eq(episodes.id, id));
-    return r ? toEpisodeDTO(r.episode, r.progress, r.topicCover) : null;
+    return r ? toEpisodeDTO(r.episode, r.progress, r.topicCover, r.ttsJob) : null;
   }
 
   app.get('/api/episodes', auth, async (req, reply) => {
@@ -84,17 +92,18 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
 
     const byTopic = topicId !== undefined && topicId !== 'none';
     const rows = await db
-      .select({ episode: episodes, progress, topicCover: topics.coverPath, notesOnly })
+      .select({ episode: episodes, progress, topicCover: topics.coverPath, notesOnly, ttsJob: ttsJobFields })
       .from(episodes)
       .leftJoin(progress, eq(progress.episodeId, episodes.id))
       .leftJoin(topics, eq(topics.id, episodes.topicId))
+      .leftJoin(ttsJobs, eq(ttsJobs.episodeId, episodes.id))
       .where(conds.length ? and(...conds) : undefined)
       .orderBy(
         ...(byTopic ? [asc(episodes.order), desc(episodes.createdAt)] : [desc(episodes.createdAt)]),
       );
     return {
       items: rows.map((r) => {
-        const dto = toEpisodeDTO(r.episode, r.progress, r.topicCover);
+        const dto = toEpisodeDTO(r.episode, r.progress, r.topicCover, r.ttsJob);
         if (term && r.notesOnly) {
           const matchSnippet = buildMatchSnippet(r.episode.notes, term);
           if (matchSnippet) dto.matchSnippet = matchSnippet;
@@ -197,12 +206,18 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/episodes/:id/retry', auth, async (req, reply) => {
     const id = idSchema.safeParse((req.params as { id: string }).id);
     if (!id.success) return reply.code(404).send({ error: 'not_found' });
-    // transição atômica: só 'error' volta para a fila
-    const [row] = await db
-      .update(episodes)
-      .set({ state: 'processing', errorMessage: null, updatedAt: new Date() })
-      .where(and(eq(episodes.id, id.data), eq(episodes.state, 'error')))
-      .returning({ id: episodes.id });
+    // transição atômica: só 'error' volta para a fila. Episódio de texto para áudio com job em
+    // erro reenfileira o job de voz (o worker de conversão ignora enquanto ele não termina);
+    // os demais voltam direto para a conversão.
+    const row = await db.transaction(async (tx) => {
+      const [r] = await tx
+        .update(episodes)
+        .set({ state: 'processing', errorMessage: null, updatedAt: new Date() })
+        .where(and(eq(episodes.id, id.data), eq(episodes.state, 'error')))
+        .returning({ id: episodes.id });
+      if (r) await requeueTtsJob(tx, id.data);
+      return r;
+    });
     if (!row) {
       const [existing] = await db
         .select({ id: episodes.id })

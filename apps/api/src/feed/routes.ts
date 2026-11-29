@@ -94,7 +94,7 @@ export function registerFeedGuards(app: FastifyInstance): void {
 }
 
 /** Rotas de estado do painel só aceitam JSON (objeto): fecha POST de formulário/texto de outra origem. */
-async function requireJsonObject(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+export async function requireJsonObject(req: FastifyRequest, reply: FastifyReply): Promise<void> {
   const ct = String(req.headers['content-type'] ?? '').toLowerCase();
   if (!/^application\/json\s*(;|$)/.test(ct)) {
     return reply.code(415).send({ error: 'unsupported_media_type', message: 'Envie application/json.' });
