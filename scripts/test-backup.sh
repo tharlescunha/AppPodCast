@@ -173,55 +173,57 @@ check_roundtrip
 
 # --- CROSS-VERSION: backup de um schema ANTIGO restaurado sobre o schema ATUAL ---
 # Um dump feito antes das migracoes 0002 (feed_settings), 0003 (tts_jobs, com FK para episodes),
-# 0004 (episodes.restore_state) e 0005 (episodes.favorite/favorited_at) nao menciona essas
+# 0004 (episodes.restore_state), 0005 (episodes.favorite/favorited_at) e 0006 (listen_stats/listen_batches) nao menciona essas
 # tabelas/colunas. O restore deve recriar o schema na mesma transacao e a API deve
 # reaplicar as migracoes que faltam no start.
 psqlc() { dc exec -T postgres psql -U podcast -d podcast -tA -v ON_ERROR_STOP=1 "$@"; }
-tables_present() { psqlc -c "select count(*) from pg_tables where schemaname='public' and tablename in ('tts_jobs','feed_settings')" | tr -d '\r '; }
+tables_present() { psqlc -c "select count(*) from pg_tables where schemaname='public' and tablename in ('tts_jobs','feed_settings','listen_stats','listen_batches')" | tr -d '\r '; }
 fav_cols() { psqlc -c "select count(*) from information_schema.columns where table_name='episodes' and column_name in ('restore_state','favorite','favorited_at')" | tr -d ' '; }
 journal_rows() { psqlc -c 'select count(*) from drizzle.__drizzle_migrations' | tr -d '\r '; }
 
 FULL_ROWS=$(journal_rows)
+# o diario volta a ter so as 2 primeiras migracoes (0000 e 0001: o schema da fase 1); o resto o migrador reaplica
+DROP_ROWS=$((FULL_ROWS - 2))
 [ "$FULL_ROWS" -ge 6 ] || fail "diario de migracoes com poucas linhas ($FULL_ROWS)"
-[ "$(tables_present)" = 2 ] || fail 'schema atual deveria ter tts_jobs e feed_settings'
+[ "$(tables_present)" = 4 ] || fail 'schema atual deveria ter tts_jobs e feed_settings'
 [ "$(fav_cols)" = 3 ] || fail 'schema atual deveria ter restore_state, favorite e favorited_at'
-# volta o banco a como era na fase 1: sem as duas tabelas, sem as tres colunas e sem as quatro ultimas migracoes no diario
-psqlc -c 'DROP TABLE tts_jobs; DROP TABLE feed_settings; ALTER TABLE episodes DROP COLUMN restore_state, DROP COLUMN favorite, DROP COLUMN favorited_at; DELETE FROM drizzle.__drizzle_migrations WHERE id IN (SELECT id FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 4)' >/dev/null \
+# volta o banco a como era na fase 1: sem as quatro tabelas (inclui listen_*), sem as tres colunas e so com as duas primeiras migracoes no diario
+psqlc -c 'DROP TABLE tts_jobs; DROP TABLE feed_settings; DROP TABLE listen_stats; DROP TABLE listen_batches; ALTER TABLE episodes DROP COLUMN restore_state, DROP COLUMN favorite, DROP COLUMN favorited_at; DELETE FROM drizzle.__drizzle_migrations WHERE id IN (SELECT id FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT '"$DROP_ROWS"')' >/dev/null \
   || fail 'nao consegui simular o schema antigo'
 [ "$(tables_present)" = 0 ] || fail 'schema antigo ainda tem tts_jobs/feed_settings'
 [ "$(fav_cols)" = 0 ] || fail 'schema antigo ainda tem as colunas novas'
-[ "$(journal_rows)" = "$((FULL_ROWS - 4))" ] || fail 'diario nao perdeu as 4 migracoes'
+[ "$(journal_rows)" = "$((FULL_ROWS - DROP_ROWS))" ] || fail "diario nao perdeu as $DROP_ROWS migracoes"
 BKP_OLD="$TMPD/backups-old"
 bash "$ROOT/scripts/backup.sh" "$BKP_OLD" > "$TMPD/backup-old.log" 2>&1 || { cat "$TMPD/backup-old.log" >&2; fail 'backup.sh (schema antigo) falhou'; }
 BDIR_OLD=$(find "$BKP_OLD" -mindepth 1 -maxdepth 1 -type d -name 'appodcast-*' | head -1)
 [ -n "$BDIR_OLD" ] || fail 'backup antigo nao criado'
-if gzip -dc "$BDIR_OLD/db.sql.gz" | grep -q -e 'tts_jobs' -e 'feed_settings' -e 'favorited_at'; then fail 'o dump antigo nao deveria conhecer tts_jobs/feed_settings/favorited_at'; fi
-ok 'backup de schema antigo criado (sem tts_jobs/feed_settings/favorited_at, diario com 4 migracoes a menos)'
+if gzip -dc "$BDIR_OLD/db.sql.gz" | grep -q -e 'tts_jobs' -e 'feed_settings' -e 'favorited_at' -e 'listen_stats'; then fail 'o dump antigo nao deveria conhecer tts_jobs/feed_settings/favorited_at/listen_stats'; fi
+ok 'backup de schema antigo criado (sem tts_jobs/feed_settings/favorited_at, diario so com as 2 primeiras migracoes)'
 
 # volta ao schema atual: reiniciar a API roda o migrador
 dc restart api >/dev/null 2>&1 || fail 'reiniciar a api'
 wait_health
-[ "$(tables_present)" = 2 ] || fail 'o migrador nao recriou tts_jobs/feed_settings ao reiniciar a api'
+[ "$(tables_present)" = 4 ] || fail 'o migrador nao recriou tts_jobs/feed_settings ao reiniciar a api'
 [ "$(journal_rows)" = "$FULL_ROWS" ] || fail 'diario nao voltou ao tamanho cheio'
 [ "$(fav_cols)" = 3 ] || fail 'o migrador nao recriou restore_state/favorite/favorited_at'
-ok 'schema atual de volta (migrador reaplicou 0002 a 0005)'
+ok 'schema atual de volta (migrador reaplicou 0002 a 0006)'
 
 # controle negativo: SEM recriar o schema, o dump antigo falha neste banco e a transacao desfaz tudo
 if gzip -dc "$BDIR_OLD/db.sql.gz" | dc exec -T postgres psql -U podcast -d podcast -q -v ON_ERROR_STOP=1 --single-transaction -f - > "$TMPD/neg.out" 2>&1; then
   fail 'controle negativo: o dump antigo restaurou sem recriar o schema (cenario nao reproduzido)'
 fi
-grep -q 'cannot drop .*episodes' "$TMPD/neg.out" || fail "controle negativo: erro inesperado: $(head -c 300 "$TMPD/neg.out")"
-[ "$(tables_present)" = 2 ] || fail 'controle negativo: a transacao nao desfez (tabelas sumiram)'
+grep -qE 'cannot drop .*(episodes|topics)' "$TMPD/neg.out" || fail "controle negativo: erro inesperado: $(grep -m3 -i -e error -e detail "$TMPD/neg.out" | head -c 400)"
+[ "$(tables_present)" = 4 ] || fail 'controle negativo: a transacao nao desfez (tabelas sumiram)'
 ok 'controle negativo: dump antigo sem recriar o schema e recusado pelo Postgres (nada muda)'
 
 # restore.sh de verdade
 bash "$ROOT/scripts/restore.sh" --yes "$BDIR_OLD" > "$TMPD/restore-old.log" 2>&1 || { cat "$TMPD/restore-old.log" >&2; fail 'restore.sh do backup antigo falhou'; }
 grep -q 'Gerar novo endereco' "$TMPD/restore-old.log" || fail 'restore.sh nao lembrou de gerar novo endereco do feed'
 wait_health
-[ "$(tables_present)" = 2 ] || fail 'apos restaurar o backup antigo, a api nao recriou tts_jobs/feed_settings'
+[ "$(tables_present)" = 4 ] || fail 'apos restaurar o backup antigo, a api nao recriou tts_jobs/feed_settings'
 [ "$(journal_rows)" = "$FULL_ROWS" ] || fail 'diario de migracoes incompleto apos restaurar o backup antigo'
 [ "$(fav_cols)" = 3 ] || fail 'apos restaurar o backup antigo, a api nao recriou as colunas favorite/favorited_at'
-ok 'backup antigo restaurado; a API reaplicou 0002 a 0005 (tts_jobs, feed_settings e colunas de favoritos de volta)'
+ok 'backup antigo restaurado; a API reaplicou 0002 a 0006 (tts_jobs, feed_settings e colunas de favoritos de volta)'
 check_roundtrip
 # favoritos sobre dados restaurados de um backup antigo: coluna nova vale false e o PATCH funciona
 expect 200 'episodios (favorite)' GET "$BASE/api/episodes?includeDrafts=true" -H "Cookie: $COOKIE"
