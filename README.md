@@ -12,7 +12,7 @@ Seu podcast de estudo, privado e no seu servidor. Você gera áudios com IA, env
           cloudflared  --------- (opcional, perfil "tunnel")
                 |
         gateway (nginx :80)  <-- publicado no host em GATEWAY_PORT (padrao 8080)
-         /api/*  /admin/*  /*
+         /api/*  /admin/*  /feed/*  /*
           |        |        |
          api     admin     pwa        (api: Fastify + ffmpeg; admin/pwa: estaticos)
           |
@@ -85,6 +85,19 @@ docker compose --profile tunnel up -d
 
 Detalhes do envio: o arquivo é cortado em partes de 20 MiB, enviadas com retomada (se a conexão cair, ele continua de onde parou). Isso respeita o limite de ~100 MB por requisição do túnel da Cloudflare. wav e flac são convertidos para m4a pelo servidor (o episódio fica "convertendo" até terminar). Se a conversão falhar, ele aparece como **erro** com o botão **Tentar de novo**.
 
+## Feed RSS privado (ouvir em outros apps de podcast)
+
+Além do app do celular, você pode assinar seus episódios em apps como **Pocket Casts, AntennaPod ou Apple Podcasts** (assinatura por URL). O feed vem **desligado**. Para ligar: no painel, abra **Ajustes**, ligue **Feed RSS privado** e copie o endereço do feed geral (todos os episódios publicados) ou o de um tema (ideal para cursos). No app de podcast, use "adicionar por URL / feed RSS".
+
+**O endereço é uma senha.** Ele contém um código secreto e funciona *sem login*: quem tiver o endereço pode ouvir os episódios publicados. Não compartilhe nem publique. Se vazar, use **Gerar novo endereço** (o antigo para de funcionar na hora; reconfigure os apps com o novo). Desligar o feed também derruba todos os endereços imediatamente (religar restaura o mesmo endereço).
+
+- **Só leitura e só publicados.** Rascunhos, episódios em conversão e com erro nunca aparecem; despublicar tira do feed na hora.
+- **PUBLIC_BASE_URL.** Os endereços usam esta origem (ex.: `https://podcast.seudominio.com`, sem caminho). Se estiver vazia, a API deduz de `Host`/`X-Forwarded-Proto` (o gateway repassa o `Host` com a porta); atrás do túnel Cloudflare isso costuma servir, mas fixe a variável se o endereço sair errado (o painel avisa).
+- **Feed por tema.** É do tipo `serial`: `itunes:episode` segue a ordem do tema (1 = primeiro). Os itens saem do último para o primeiro (convenção RSS); apps que ordenam por data de publicação (`pubDate` = data de criação) podem mostrar a ordem de envio em vez da ordem do tema.
+- **Logs.** O token nunca vai para os logs: a API redige `/feed/<token>/...` para `/feed/***/...` e o gateway desliga `access_log` e `error_log` na rota `/feed/` (por isso falhas do upstream nesta rota não aparecem no log do nginx). Tentativas com token errado são limitadas por IP (`FEED_RATE_LIMIT_*`, padrão 30 falhas em 10 min, depois 429); quem acerta nunca é limitado.
+- **Segurança.** Token de 256 bits aleatórios, comparação em tempo constante, resposta `404` idêntica para feed desligado, token errado ou recurso inexistente. O token fica em texto puro no banco (precisa ser exibido de novo no painel; quem lê o banco já controla tudo). O feed responde com `Cache-Control: private, no-store`, `X-Robots-Tag: noindex` e `Referrer-Policy: no-referrer`; cuidado com apps/serviços que enviem a URL do feed para terceiros (por exemplo, "compartilhar podcast").
+- **Cloudflare Access.** Se o seu hostname estiver atrás do **Access**, o feed também será bloqueado para os apps de podcast (eles não passam pelo desafio). Crie uma regra *Bypass* para o caminho `/feed/*` (o token continua protegendo) ou use um hostname separado.
+
 ## Instalar o app no celular
 
 - **iPhone (Safari):** abra o endereço do app, toque em **Compartilhar** e depois em **Adicionar à Tela de Início**. Abra pelo ícone criado.
@@ -149,6 +162,7 @@ As migrações do banco rodam sozinhas quando a API sobe. Faça um backup antes.
 ## Solução de problemas
 
 - **Login dá 429 ("Muitas tentativas")**: são 5 falhas por minuto por IP; espere um minuto.
+- **Feed RSS dá 404**: o feed está desligado, o endereço foi trocado ("Gerar novo endereço") ou há um caractere a menos/a mais na URL; copie de novo em **Ajustes**. **429**: muitas tentativas com endereço errado deste IP; espere 10 minutos.
 - **Túnel mostra 502/1033**: confira `docker compose ps` (o `gateway` precisa estar `healthy`), o serviço do hostname no Cloudflare (`http://gateway:80` ou `http://localhost:8080`) e `docker compose logs -f cloudflared` se usar o embutido.
 - **API não sobe**: `docker compose logs api`. Valores de exemplo, `SESSION_SECRET` curto ou `ADMIN_PASSWORD` curta são recusados em produção.
 - **Disco cheio**: veja `docker system df` e o tamanho do volume `media`; apague episódios antigos no painel e rode backups com `--keep`.
