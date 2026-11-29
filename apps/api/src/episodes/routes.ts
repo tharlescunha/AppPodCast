@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { access, rm } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
-import { episodeUpdateSchema } from '@appodcast/shared';
+import { buildMatchSnippet, episodeUpdateSchema } from '@appodcast/shared';
 import { and, asc, desc, eq, or, sql, type SQL } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
@@ -67,19 +67,24 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
     else if (topicId) conds.push(eq(episodes.topicId, topicId));
     if (status) conds.push(statusCondition(status));
     const term = q?.trim();
+    const pattern = term ? `%${escapeLike(term)}%` : null;
     if (term) {
-      const pattern = `%${escapeLike(term)}%`;
       conds.push(
         or(
           sql`unaccent(${episodes.title}) ilike unaccent(${pattern})`,
           sql`unaccent(${episodes.description}) ilike unaccent(${pattern})`,
+          sql`unaccent(${episodes.notes}) ilike unaccent(${pattern})`,
         )!,
       );
     }
+    // o termo casa só no roteiro (nem título nem descrição)? então a listagem leva um trecho dele
+    const notesOnly = pattern
+      ? sql<boolean>`not (unaccent(${episodes.title}) ilike unaccent(${pattern}) or unaccent(${episodes.description}) ilike unaccent(${pattern}))`
+      : sql<boolean>`false`;
 
     const byTopic = topicId !== undefined && topicId !== 'none';
     const rows = await db
-      .select({ episode: episodes, progress, topicCover: topics.coverPath })
+      .select({ episode: episodes, progress, topicCover: topics.coverPath, notesOnly })
       .from(episodes)
       .leftJoin(progress, eq(progress.episodeId, episodes.id))
       .leftJoin(topics, eq(topics.id, episodes.topicId))
@@ -87,7 +92,16 @@ export async function episodeRoutes(app: FastifyInstance): Promise<void> {
       .orderBy(
         ...(byTopic ? [asc(episodes.order), desc(episodes.createdAt)] : [desc(episodes.createdAt)]),
       );
-    return { items: rows.map((r) => toEpisodeDTO(r.episode, r.progress, r.topicCover)) };
+    return {
+      items: rows.map((r) => {
+        const dto = toEpisodeDTO(r.episode, r.progress, r.topicCover);
+        if (term && r.notesOnly) {
+          const matchSnippet = buildMatchSnippet(r.episode.notes, term);
+          if (matchSnippet) dto.matchSnippet = matchSnippet;
+        }
+        return dto;
+      }),
+    };
   });
 
   app.get('/api/stats', auth, async () => {

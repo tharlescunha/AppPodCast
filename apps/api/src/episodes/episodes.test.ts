@@ -148,6 +148,86 @@ describe('episódios', () => {
     expect(await list('?q=%5C')).toEqual([]);
   });
 
+  describe('busca no roteiro (notes)', () => {
+    type Item = { id: string; title: string; matchSnippet?: string };
+    const items = async (qs: string) => (await list(qs)) as unknown as Item[];
+    const filler = 'palavra de enchimento '.repeat(30);
+
+    it('q acha texto só nas notas, sem acento e sem caixa, e devolve matchSnippet', async () => {
+      await ep({ title: 'Aula 1', notes: `# Química\n\n${filler}\n\nA **fotossíntese** ocorre nos cloroplastos.\n\n${filler}` });
+      await ep({ title: 'Aula 2', notes: 'nada a ver' });
+      const r = await items('?q=FOTOSSINTESE');
+      expect(r.map((e) => e.title)).toEqual(['Aula 1']);
+      expect(r[0]!.matchSnippet).toContain('fotossíntese');
+      expect(r[0]!.matchSnippet).not.toContain('**');
+      expect(r[0]!.matchSnippet!.length).toBeLessThanOrEqual(142);
+      expect(r[0]!.matchSnippet!.startsWith('…')).toBe(true);
+    });
+
+    it('matchSnippet some quando o título ou a descrição também casam, e sem q', async () => {
+      await ep({ title: 'Café forte', notes: 'o café do roteiro' });
+      await ep({ title: 'Outro', description: 'sobre CAFÉ', notes: 'café também aqui' });
+      await ep({ title: 'Só notas', notes: 'tomar café' });
+      const r = await items('?q=cafe');
+      const by = Object.fromEntries(r.map((e) => [e.title, e]));
+      expect(Object.keys(by).sort()).toEqual(['Café forte', 'Outro', 'Só notas']);
+      expect('matchSnippet' in by['Café forte']!).toBe(false);
+      expect('matchSnippet' in by['Outro']!).toBe(false);
+      expect(by['Só notas']!.matchSnippet).toBe('tomar café');
+      for (const e of await items('')) expect('matchSnippet' in e).toBe(false);
+      for (const e of await items('?q=%20%20')) expect('matchSnippet' in e).toBe(false);
+    });
+
+    it('detalhe do episódio nunca traz matchSnippet', async () => {
+      const e = await ep({ title: 'X', notes: 'tomar café' });
+      expect('matchSnippet' in (await get(`/api/episodes/${e.id}`)).json()).toBe(false);
+    });
+
+    it('curingas do LIKE são literais também nas notas', async () => {
+      await ep({ title: 'A', notes: 'desconto de 50% hoje' });
+      await ep({ title: 'B', notes: 'snake_case aqui' });
+      await ep({ title: 'C', notes: String.raw`caminho a\b` });
+      expect((await items('?q=50%25')).map((e) => e.title)).toEqual(['A']);
+      expect((await items('?q=%25')).map((e) => e.title)).toEqual(['A']);
+      expect((await items('?q=e_c')).map((e) => e.title)).toEqual(['B']);
+      expect((await items('?q=_')).map((e) => e.title)).toEqual(['B']);
+      expect((await items('?q=%5C')).map((e) => e.title)).toEqual(['C']);
+      expect((await items('?q=a%5Cb')).map((e) => e.title)).toEqual(['C']);
+    });
+
+    it('termo dentro de sintaxe Markdown (link/código) ainda acha, sem marcadores no trecho', async () => {
+      await ep({ title: 'L', notes: 'veja [o guia](https://exemplo.com/xyzzy) agora' });
+      await ep({ title: 'K', notes: 'rode `git rebase` hoje' });
+      const l = (await items('?q=xyzzy'))[0]!;
+      expect(l.title).toBe('L');
+      expect(l.matchSnippet).toContain('xyzzy');
+      expect(l.matchSnippet).not.toMatch(/[[\]]/);
+      expect((await items('?q=REBASE'))[0]!.matchSnippet).toBe('rode git rebase hoje');
+    });
+
+    it('HTML nas notas vai como texto no trecho (o cliente escapa)', async () => {
+      await ep({ title: 'H', notes: '<img src=x onerror=alert(1)> alvo' });
+      expect((await items('?q=alvo'))[0]!.matchSnippet).toBe('<img src=x onerror=alert(1)> alvo');
+    });
+
+    it('rascunhos continuam fora e o filtro de tema/status se combina com q', async () => {
+      const topic = await mkTopic();
+      await ep({ title: 'Pub', notes: 'segredo', topicId: topic.id });
+      await ep({ title: 'Rascunho', notes: 'segredo', state: 'draft' });
+      await ep({ title: 'Fora do tema', notes: 'segredo' });
+      expect((await items('?q=segredo')).map((e) => e.title).sort()).toEqual(['Fora do tema', 'Pub']);
+      expect((await items(`?q=segredo&topicId=${topic.id}`)).map((e) => e.title)).toEqual(['Pub']);
+      expect((await items('?q=segredo&includeDrafts=true')).length).toBe(3);
+    });
+
+    it('notas grandes (100 KB) e q de 200 caracteres funcionam', async () => {
+      await ep({ title: 'Grande', notes: `${'texto comum. '.repeat(7000)}raridade final` });
+      const r = await items('?q=RARIDADE');
+      expect(r[0]!.matchSnippet).toContain('raridade final');
+      expect((await items(`?q=${'z'.repeat(200)}`)).length).toBe(0);
+    });
+  });
+
   it('reordenar muda a ordem de GET ?topicId=', async () => {
     const topic = await mkTopic();
     const a = await ep({ title: 'A', topicId: topic.id, order: 0 });
