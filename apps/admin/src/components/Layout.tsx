@@ -25,6 +25,7 @@ export function Layout() {
           <NavLink to="/episodes" className={link}>Episódios</NavLink>
           <NavLink to="/topics" className={link}>Temas</NavLink>
           <NavLink to="/upload" className={link}>Enviar</NavLink>
+          <NavLink to="/ajustes" className={link}>Ajustes</NavLink>
         </nav>
         <div className="sidebar-foot">
           <span className="muted truncate">{user}</span>

@@ -5,6 +5,7 @@ export function ConfirmDialog({
   children,
   confirmLabel,
   busy,
+  busyLabel = 'Excluindo…',
   onConfirm,
   onCancel,
 }: {
@@ -12,6 +13,8 @@ export function ConfirmDialog({
   children: ReactNode;
   confirmLabel: string;
   busy?: boolean;
+  /** Texto do botão de confirmação enquanto `busy` (padrão: exclusão). */
+  busyLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -38,7 +41,7 @@ export function ConfirmDialog({
             Cancelar
           </button>
           <button className="btn btn-danger" onClick={onConfirm} disabled={busy}>
-            {busy ? 'Excluindo…' : confirmLabel}
+            {busy ? busyLabel : confirmLabel}
           </button>
         </div>
       </div>

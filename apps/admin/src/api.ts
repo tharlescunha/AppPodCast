@@ -1,4 +1,4 @@
-import type { EpisodeDTO, EpisodeState, ListenStatus, TopicDTO } from '@appodcast/shared';
+import type { EpisodeDTO, EpisodeState, FeedSettingsDTO, ListenStatus, TopicDTO } from '@appodcast/shared';
 
 export interface Stats {
   episodes: number;
@@ -150,3 +150,8 @@ export function uploadCover(kind: 'episode' | 'topic', id: string, file: File) {
 
 export const getStats = () => request<Stats>('/api/stats');
 export const audioUrl = (id: string) => `/api/episodes/${id}/audio`;
+
+export const getFeedSettings = () => request<FeedSettingsDTO>('/api/feed/settings');
+export const setFeedEnabled = (enabled: boolean) =>
+  request<FeedSettingsDTO>('/api/feed/settings', { method: 'PUT', json: { enabled } });
+export const regenerateFeed = () => request<FeedSettingsDTO>('/api/feed/regenerate', { method: 'POST' });

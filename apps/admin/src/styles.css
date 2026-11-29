@@ -251,6 +251,18 @@ textarea { resize: vertical; line-height: 1.5; }
 .dialog-body strong { color: var(--text); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px; }
 
+/* ajustes / feed RSS */
+.feed-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.feed-head .switch { flex: none; margin-top: 4px; }
+.feed-title { margin: 0 0 6px; }
+.notice-warn { padding: 12px 14px; border: 1px solid rgba(240, 169, 59, 0.45); background: rgba(240, 169, 59, 0.08); border-radius: 10px; color: var(--text); }
+.feed-list { display: grid; gap: 14px; }
+.feed-url { display: flex; gap: 8px; align-items: stretch; }
+.feed-url input { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+.feed-url .btn { flex: none; min-width: 72px; min-height: 40px; }
+.feed-foot { display: grid; gap: 6px; justify-items: start; padding-top: 4px; }
+@media (max-width: 760px) { .feed-url { flex-direction: column; } .feed-url .btn { min-height: 44px; } }
+
 @media (max-width: 1000px) {
   .main { padding: 24px 20px 48px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
