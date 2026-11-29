@@ -40,7 +40,7 @@ export const uploadInitSchema = z.object({
   size: z.number().int().min(1).max(MAX_UPLOAD_BYTES),
 });
 
-/** Conclusão do upload; com `replaceEpisodeId` troca o áudio de um episódio existente. */
+/** ConclusÃ£o do upload; com `replaceEpisodeId` troca o Ã¡udio de um episÃ³dio existente. */
 export const uploadCompleteSchema = z.object({
   title: text()
     .refine((v) => v.trim().length > 0 && [...v].length <= 200)
