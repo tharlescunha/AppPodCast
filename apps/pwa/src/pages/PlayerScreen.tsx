@@ -11,7 +11,9 @@ import {
   PlayIcon,
   PrevIcon,
   RepeatIcon,
+  TextIcon,
 } from '../components/Icons';
+import { RoteiroSheet, useHistorySheet } from '../components/RoteiroSheet';
 import { SeekBar } from '../components/SeekBar';
 import { SleepSheet } from '../components/SleepSheet';
 import { EmptyState } from '../components/States';
@@ -57,13 +59,14 @@ export function PlayerScreen() {
   const navigate = useNavigate();
   const st = usePlayback();
   const [sleepOpen, setSleepOpen] = useState(false);
+  const roteiro = useHistorySheet();
   const { episode, paused, buffering, rate, repeat, error, needsGesture, hasNext } = st;
   const topicName = usePlayerTopicName(episode?.topicId);
   const hasEpisode = episode !== null;
 
   // Espaço alterna tocar/pausar; setas buscam ±15 s (quando o foco não está num botão/link).
   useEffect(() => {
-    if (!hasEpisode || sleepOpen) return;
+    if (!hasEpisode || sleepOpen || roteiro.open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const interactive = (e.target as HTMLElement | null)?.closest('button, a, summary') != null;
@@ -77,7 +80,7 @@ export function PlayerScreen() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [hasEpisode, sleepOpen]);
+  }, [hasEpisode, sleepOpen, roteiro.open]);
 
   const close = () => {
     const canGoBack = (window.history.state as { idx?: number } | null)?.idx;
@@ -207,6 +210,10 @@ export function PlayerScreen() {
             <RepeatIcon one={repeat === 'episode'} />
             <span>{REPEAT_SHORT[repeat]}</span>
           </button>
+          <button type="button" className="tool-btn" aria-haspopup="dialog" onClick={roteiro.show}>
+            <TextIcon />
+            <span>Texto</span>
+          </button>
           <SleepButton onOpen={() => setSleepOpen(true)} />
         </div>
 
@@ -217,6 +224,7 @@ export function PlayerScreen() {
       </div>
 
       {sleepOpen && <SleepSheet onClose={() => setSleepOpen(false)} />}
+      {roteiro.open && <RoteiroSheet episode={episode} onClose={roteiro.hide} />}
     </div>
   );
 }

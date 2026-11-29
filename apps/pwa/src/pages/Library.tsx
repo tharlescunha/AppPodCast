@@ -114,6 +114,7 @@ export function Library() {
               ep={ep}
               topicName={ep.topicId ? topicNames.get(ep.topicId) : undefined}
               onPlay={(e) => playEpisode(e, items)}
+              highlight={q}
             />
           ))}
         </ul>

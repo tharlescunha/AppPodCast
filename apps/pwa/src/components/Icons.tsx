@@ -129,6 +129,12 @@ export const MoonIcon = () => (
     <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />
   </Svg>
 );
+export const TextIcon = () => (
+  <Svg>
+    <path d="M5 4.5h14v15H5z" />
+    <path d="M8.5 9h7M8.5 12.5h7M8.5 16h4" />
+  </Svg>
+);
 export const ChevronDownIcon = () => (
   <Svg>
     <path d="m5 9 7 7 7-7" />

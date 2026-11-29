@@ -1,6 +1,7 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { Link } from 'react-router-dom';
 import { formatDuration, progressPercent } from '../format';
+import { splitHighlight } from '../lib/highlight';
 import { CoverImage } from './CoverImage';
 import { DownloadButton } from './DownloadButton';
 import { CheckIcon, PlayIcon } from './Icons';
@@ -19,10 +20,13 @@ export function EpisodeRow({
   ep,
   topicName,
   onPlay,
+  highlight,
 }: {
   ep: EpisodeDTO;
   topicName?: string;
   onPlay: (ep: EpisodeDTO) => void;
+  /** Termo da busca: marca onde ele aparece no trecho do roteiro (ep.matchSnippet). */
+  highlight?: string;
 }) {
   const label = statusLabel(ep);
   const pct = ep.progress ? progressPercent(ep.progress.positionSeconds, ep.durationSeconds) : 0;
@@ -45,6 +49,13 @@ export function EpisodeRow({
               {ep.listenStatus === 'inprogress' ? (statusLabel(ep) ?? 'Em andamento') : formatDuration(ep.durationSeconds)}
             </span>
           </span>
+          {ep.matchSnippet && (
+            <span className="ep-snippet clamp-2">
+              {splitHighlight(ep.matchSnippet, highlight ?? '').map((part, i) =>
+                part.hit ? <mark key={i}>{part.text}</mark> : part.text,
+              )}
+            </span>
+          )}
           {ep.listenStatus === 'inprogress' && <ProgressBar percent={pct} />}
         </span>
       </Link>

@@ -1,23 +1,42 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { getEpisode, listEpisodes, listTopics } from '../api';
+import type { EpisodeDTO } from '@appodcast/shared';
+import { ApiError, getEpisode, listEpisodes, listTopics } from '../api';
 import { CoverImage } from '../components/CoverImage';
 import { DownloadButton } from '../components/DownloadButton';
 import { statusLabel } from '../components/EpisodeRow';
 import { CheckIcon, ChevronIcon, PlayIcon } from '../components/Icons';
 import { ProgressBar } from '../components/ProgressBar';
+import { Markdown } from '../components/Markdown';
 import { ErrorState } from '../components/States';
 import { TopBar } from '../components/TopBar';
 import { formatDuration, progressPercent } from '../format';
 import { useLoad } from '../hooks';
+import { downloadsEngine } from '../offline/downloadsStore';
 import { getPlayerState, playEpisode, setPlayerList } from '../player/playerStore';
 import { progressSync } from '../sync/instance';
 
 const STATUS_TEXT = { unheard: 'Não ouvido', inprogress: 'Em andamento', heard: 'Ouvido' } as const;
 
+/** Sem rede, um episódio baixado abre pelo DTO guardado no índice de downloads (descrição e roteiro incluídos). */
+async function loadEpisode(id: string): Promise<EpisodeDTO> {
+  try {
+    return await getEpisode(id);
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    try {
+      const row = (await downloadsEngine().list()).find((r) => r.episode.id === id);
+      if (row) return row.episode;
+    } catch {
+      /* índice indisponível: mostra o erro original */
+    }
+    throw err;
+  }
+}
+
 export function Episode() {
   const { id = '' } = useParams();
-  const ep = useLoad(() => getEpisode(id), [id]);
+  const ep = useLoad(() => loadEpisode(id), [id]);
   const topics = useLoad(listTopics, []);
   const [busy, setBusy] = useState(false);
   // Estado otimista da ação "ouvido/não ouvido" (vale offline: a fila do sync reenvia depois).
@@ -117,14 +136,14 @@ export function Episode() {
           {e.description && (
             <section>
               <h2 className="section-title">Sobre</h2>
-              <p className="prose wrap">{e.description}</p>
+              <Markdown source={e.description} className="prose wrap" />
             </section>
           )}
           {e.notes && (
             <section>
               <details className="notes">
                 <summary>Roteiro e notas</summary>
-                <p className="prose wrap">{e.notes}</p>
+                <Markdown source={e.notes} className="prose wrap" />
               </details>
             </section>
           )}

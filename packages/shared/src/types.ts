@@ -27,6 +27,8 @@ export interface EpisodeDTO {
   createdAt: string;
   progress: ProgressDTO | null;
   listenStatus: ListenStatus;
+  /** Só na listagem com `q`, quando o termo casa nas notas (e não no título/descrição): trecho em texto simples. */
+  matchSnippet?: string;
 }
 
 export interface TopicDTO {
