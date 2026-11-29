@@ -1,6 +1,8 @@
+import { sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
+  check,
   index,
   integer,
   pgTable,
@@ -94,3 +96,20 @@ export const progress = pgTable('progress', {
   clientUpdatedAt: bigint('client_updated_at', { mode: 'number' }).notNull().default(0),
   lastPlayedAt: timestamp('last_played_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Feed RSS privado: uma única linha (dono único; id fixo = 1). O token fica em texto puro de
+ * propósito: o painel precisa mostrar a URL de novo, e quem lê o banco já controla tudo (sessões,
+ * senha, mídia). Sem linha, ou `enabled = false`, o feed responde 404.
+ */
+export const feedSettings = pgTable(
+  'feed_settings',
+  {
+    id: integer('id').primaryKey().default(1),
+    enabled: boolean('enabled').notNull().default(false),
+    token: text('token'),
+    tokenCreatedAt: timestamp('token_created_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check('feed_settings_single_row', sql`${t.id} = 1`)],
+);

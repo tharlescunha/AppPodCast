@@ -38,6 +38,12 @@ const envSchema = z.object({
     }),
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(5),
   LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1).default(60_000),
+  // Feed RSS privado: falhas de token permitidas por IP na janela (sucessos nunca consomem).
+  FEED_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(30),
+  FEED_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1).default(600_000),
+  // Origem pública (ex.: https://podcast.seudominio.com) usada nas URLs do feed. Vazio = deduzir
+  // de Host / X-Forwarded-Proto.
+  PUBLIC_BASE_URL: z.string().optional(),
 });
 
 export interface Config {
@@ -57,6 +63,37 @@ export interface Config {
   /** Falhas de login permitidas por IP na janela; a seguinte recebe 429. */
   loginRateLimitMax: number;
   loginRateLimitWindowMs: number;
+  /** Falhas de token do feed por IP na janela; a seguinte recebe 429. */
+  feedRateLimitMax: number;
+  feedRateLimitWindowMs: number;
+  /** Origem pública normalizada (sem barra final); undefined = deduzir de Host/X-Forwarded-Proto. */
+  publicBaseUrl?: string;
+}
+
+/**
+ * Valida PUBLIC_BASE_URL: http(s)://host[:porta] sem usuário/senha, caminho, query ou fragmento
+ * (uma barra final é tolerada e removida). Vazio/ausente → undefined. Lança Error em pt-BR.
+ */
+export function parsePublicBaseUrl(raw: string | undefined): string | undefined {
+  const v = raw?.trim();
+  if (!v) return undefined;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new Error('PUBLIC_BASE_URL: não é uma URL válida (ex.: https://podcast.seudominio.com)');
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error('PUBLIC_BASE_URL: deve começar com http:// ou https://');
+  }
+  if (u.username || u.password) throw new Error('PUBLIC_BASE_URL: não pode conter usuário/senha');
+  if (u.search || u.hash || v.includes('?') || v.includes('#')) {
+    throw new Error('PUBLIC_BASE_URL: não pode conter query nem fragmento');
+  }
+  if (u.pathname !== '/') {
+    throw new Error('PUBLIC_BASE_URL: informe só a origem, sem caminho (ex.: https://podcast.seudominio.com)');
+  }
+  return u.origin;
 }
 
 /**
@@ -115,6 +152,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   } catch (err) {
     throw new Error(`Configuração inválida (variáveis de ambiente): ${(err as Error).message}`);
   }
+  let publicBaseUrl: string | undefined;
+  try {
+    publicBaseUrl = parsePublicBaseUrl(e.PUBLIC_BASE_URL);
+  } catch (err) {
+    throw new Error(`Configuração inválida (variáveis de ambiente): ${(err as Error).message}`);
+  }
   if (env.NODE_ENV === 'production') {
     const problemas: string[] = [];
     const isPlaceholder = (v: string) => v.trim().toLowerCase().startsWith(PLACEHOLDER_PREFIX);
@@ -148,5 +191,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     trustProxy: e.TRUST_PROXY,
     loginRateLimitMax: e.LOGIN_RATE_LIMIT_MAX,
     loginRateLimitWindowMs: e.LOGIN_RATE_LIMIT_WINDOW_MS,
+    feedRateLimitMax: e.FEED_RATE_LIMIT_MAX,
+    feedRateLimitWindowMs: e.FEED_RATE_LIMIT_WINDOW_MS,
+    publicBaseUrl,
   };
 }

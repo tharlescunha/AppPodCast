@@ -85,3 +85,43 @@ describe('URL do banco', () => {
     expect(() => resolveDatabaseUrl({ POSTGRES_USER: 'p', POSTGRES_HOST: 'h', POSTGRES_PORT: 1, POSTGRES_DB: 'd' })).toThrow();
   });
 });
+
+describe('PUBLIC_BASE_URL', () => {
+  const cfg = (v: string | undefined, extra: Record<string, string> = {}) =>
+    loadConfig({ ...base, DATABASE_URL: 'postgres://x', ...(v === undefined ? {} : { PUBLIC_BASE_URL: v }), ...extra });
+
+  it('ausente ou vazio: undefined (deduz de Host/X-Forwarded-Proto)', () => {
+    expect(cfg(undefined).publicBaseUrl).toBeUndefined();
+    expect(cfg('').publicBaseUrl).toBeUndefined();
+    expect(cfg('   ').publicBaseUrl).toBeUndefined();
+  });
+  it('normaliza: sem barra final, minúsculas, porta padrão removida', () => {
+    expect(cfg('https://podcast.seudominio.com').publicBaseUrl).toBe('https://podcast.seudominio.com');
+    expect(cfg('https://podcast.seudominio.com/').publicBaseUrl).toBe('https://podcast.seudominio.com');
+    expect(cfg(' HTTP://Localhost:8080/ ').publicBaseUrl).toBe('http://localhost:8080');
+    expect(cfg('https://x.com:443').publicBaseUrl).toBe('https://x.com');
+  });
+  it('recusa esquema errado, caminho, query, fragmento, credenciais e lixo', () => {
+    for (const v of [
+      'ftp://x.com',
+      'podcast.seudominio.com',
+      'https://x.com/podcast',
+      'https://x.com/podcast/',
+      'https://x.com?a=1',
+      'https://x.com/?',
+      'https://x.com#a',
+      'https://user:pw@x.com',
+      'https://',
+      'javascript:alert(1)',
+    ]) {
+      expect(() => cfg(v), v).toThrow(/PUBLIC_BASE_URL/);
+    }
+  });
+  it('limites do feed: padrões e override', () => {
+    expect(cfg(undefined).feedRateLimitMax).toBe(30);
+    expect(cfg(undefined).feedRateLimitWindowMs).toBe(600_000);
+    const c = cfg(undefined, { FEED_RATE_LIMIT_MAX: '5', FEED_RATE_LIMIT_WINDOW_MS: '1000' });
+    expect([c.feedRateLimitMax, c.feedRateLimitWindowMs]).toEqual([5, 1000]);
+    expect(() => cfg(undefined, { FEED_RATE_LIMIT_MAX: '0' })).toThrow(/FEED_RATE_LIMIT_MAX/);
+  });
+});

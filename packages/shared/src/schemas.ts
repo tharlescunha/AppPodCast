@@ -45,3 +45,5 @@ export type TopicInput = z.infer<typeof topicInputSchema>;
 export type EpisodeUpdateInput = z.infer<typeof episodeUpdateSchema>;
 export type ProgressInput = z.infer<typeof progressInputSchema>;
 export type UploadInitInput = z.infer<typeof uploadInitSchema>;
+
+export const feedSettingsInputSchema = z.object({ enabled: z.boolean() }).strict();

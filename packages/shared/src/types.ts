@@ -39,3 +39,20 @@ export interface TopicDTO {
   episodeCount: number;
   createdAt: string;
 }
+
+/** Feed RSS privado: configuração mostrada no painel (as URLs só existem com o feed ligado). */
+export interface FeedTopicUrlDTO {
+  id: string;
+  name: string;
+  url: string;
+}
+
+export interface FeedSettingsDTO {
+  enabled: boolean;
+  /** Presente SOMENTE com o feed ligado; contém o token secreto. */
+  urls?: { all: string; topics: FeedTopicUrlDTO[] };
+  /** Base usada nas URLs (PUBLIC_BASE_URL ou deduzida de Host/X-Forwarded-Proto). */
+  baseUrl: string;
+  /** true quando a base vem de PUBLIC_BASE_URL (a deduzida pode estar errada atrás de proxies). */
+  baseUrlConfigured: boolean;
+}

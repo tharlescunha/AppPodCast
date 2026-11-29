@@ -8,6 +8,8 @@ import { episodeRoutes } from './episodes/routes.js';
 import { homeRoutes } from './home/routes.js';
 import { progressRoutes } from './progress/routes.js';
 import { topicRoutes } from './topics/routes.js';
+import { feedRoutes } from './feed/routes.js';
+import { redactFeedUrl } from './feed/token.js';
 import { audioRoutes } from './media/audio-route.js';
 import { uploadRoutes } from './uploads/routes.js';
 import { createDb, type Db } from './db/client.js';
@@ -19,9 +21,33 @@ declare module 'fastify' {
   }
 }
 
-export async function buildApp(config: Config): Promise<FastifyInstance> {
+export interface BuildAppOptions {
+  /** Destino dos logs (testes capturam a saída do pino); padrão: stdout. */
+  logStream?: NodeJS.WritableStream;
+}
+
+export async function buildApp(config: Config, buildOpts: BuildAppOptions = {}): Promise<FastifyInstance> {
   const opts: FastifyServerOptions = {
-    logger: { level: config.logLevel },
+    logger: {
+      level: config.logLevel,
+      ...(buildOpts.logStream ? { stream: buildOpts.logStream } : {}),
+      serializers: {
+        // O token do feed RSS é a credencial da URL: nunca vai para o log (nem 404/429/erros).
+        // Mesmos campos do serializador padrão do Fastify, com a URL redigida.
+        req(request) {
+          return {
+            method: request.method,
+            url: redactFeedUrl(request.url),
+            host: request.host,
+            remoteAddress: request.ip,
+            remotePort: request.socket?.remotePort,
+          };
+        },
+      },
+    },
+    // O token do feed (43 caracteres) cabe folgado; o limite maior evita que um token gigante caia
+    // no 404 padrão do roteador (corpo diferente do 404 uniforme do feed).
+    routerOptions: { maxParamLength: 512 },
     // Fastify aceita número de saltos em runtime, mas a tipagem não o lista
     trustProxy: config.trustProxy as FastifyServerOptions['trustProxy'],
   };
@@ -41,6 +67,7 @@ export async function buildApp(config: Config): Promise<FastifyInstance> {
   await episodeRoutes(app);
   await uploadRoutes(app);
   await audioRoutes(app);
+  await feedRoutes(app);
   await progressRoutes(app);
   await homeRoutes(app);
 

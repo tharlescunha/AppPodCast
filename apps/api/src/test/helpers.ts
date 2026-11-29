@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { buildApp } from '../app.js';
+import { buildApp, type BuildAppOptions } from '../app.js';
 import type { Config } from '../config.js';
 import { seedAdmin } from '../auth/seed.js';
 import { runMigrations } from '../db/migrate.js';
@@ -19,7 +19,10 @@ export const FFPROBE_BIN = (require('@ffprobe-installer/ffprobe') as { path: str
 
 const DEFAULT_TEST_DATABASE_URL = 'postgres://podcast:podcast@127.0.0.1:55433/podcast_test';
 
-export async function createTestApp(overrides: Partial<Config> = {}): Promise<{
+export async function createTestApp(
+  overrides: Partial<Config> = {},
+  buildOpts: BuildAppOptions = {},
+): Promise<{
   app: FastifyInstance;
   login(): Promise<string>;
   reset(): Promise<void>;
@@ -40,9 +43,11 @@ export async function createTestApp(overrides: Partial<Config> = {}): Promise<{
     trustProxy: false,
     loginRateLimitMax: 5,
     loginRateLimitWindowMs: 60_000,
+    feedRateLimitMax: 30,
+    feedRateLimitWindowMs: 600_000,
     ...overrides,
   };
-  const app = await buildApp(config);
+  const app = await buildApp(config, buildOpts);
   app.addHook('onClose', async () => {
     await rm(mediaDir, { recursive: true, force: true });
   });
@@ -63,7 +68,7 @@ export async function createTestApp(overrides: Partial<Config> = {}): Promise<{
     },
     async reset() {
       await app.db.execute(
-        sql`TRUNCATE TABLE progress, uploads, episodes, topics, sessions, users RESTART IDENTITY CASCADE`,
+        sql`TRUNCATE TABLE progress, uploads, episodes, topics, sessions, users, feed_settings RESTART IDENTITY CASCADE`,
       );
     },
   };

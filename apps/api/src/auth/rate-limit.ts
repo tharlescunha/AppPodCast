@@ -37,4 +37,16 @@ export class FailureLimiter {
     if (i >= 0) list.splice(i, 1);
     if (list.length === 0) this.hits.delete(key);
   }
+
+  /** Esta chave já esgotou o orçamento na janela? (Não consome nada.) */
+  isLimited(key: string): boolean {
+    return this.recent(key).length >= this.max;
+  }
+
+  /** Registra uma falha (padrão "só falhas": quem acerta nunca chama isto). */
+  recordFailure(key: string): void {
+    const list = this.recent(key);
+    list.push(Date.now());
+    this.hits.set(key, list);
+  }
 }
