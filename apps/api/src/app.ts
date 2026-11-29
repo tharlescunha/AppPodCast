@@ -13,6 +13,7 @@ import { isFeedPath, redactFeedUrl, scrubFeedText } from './feed/token.js';
 import { audioRoutes } from './media/audio-route.js';
 import { ttsRoutes } from './tts/routes.js';
 import { uploadRoutes } from './uploads/routes.js';
+import { registerCsrfGuard } from './csrf.js';
 import { createDb, type Db } from './db/client.js';
 
 declare module 'fastify' {
@@ -94,6 +95,7 @@ export async function buildApp(config: Config, buildOpts: BuildAppOptions = {}):
     }
     return reply.send(err); // tratador padrão do Fastify
   });
+  registerCsrfGuard(app);
   registerFeedGuards(app);
 
   // chamada direta (sem encapsulamento) para que app.requireAuth fique visível aos demais módulos
