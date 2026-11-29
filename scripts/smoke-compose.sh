@@ -2,7 +2,6 @@
 # Teste de fumaca da stack completa (gateway + api + admin + pwa + postgres).
 # Uso: bash scripts/smoke-compose.sh   (Git Bash no Windows ou Linux)
 set -u
-export MSYS_NO_PATHCONV=1  # Git Bash: nao reescrever args que comecam com /
 cd "$(dirname "$0")/.."
 
 PROJECT=appodcast-smoke
