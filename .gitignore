@@ -3,3 +3,5 @@ dist/
 .env
 .superpowers/
 *.log
+test-results/
+playwright-report/
