@@ -193,15 +193,18 @@ describe('API de estatísticas de escuta', () => {
     expect((await get()).json<ListeningStatsDTO>().totalSeconds).toBe(40);
   });
 
-  it('lotes com mais de 14 dias são esquecidos na próxima escrita', async () => {
+  it('lotes com mais de 60 dias são esquecidos na próxima escrita', async () => {
     const old = randomUUID();
-    await t.app.db.insert(listenBatches).values({ batchId: old, createdAt: new Date(Date.now() - 15 * 86_400_000) });
+    await t.app.db.insert(listenBatches).values({ batchId: old, createdAt: new Date(Date.now() - 61 * 86_400_000) });
+    const mid = randomUUID();
+    await t.app.db.insert(listenBatches).values({ batchId: mid, createdAt: new Date(Date.now() - 15 * 86_400_000) });
     const fresh = randomUUID();
     await t.app.db.insert(listenBatches).values({ batchId: fresh });
     await post(batch([entry(today(), 5)]));
     const ids = (await t.app.db.select().from(listenBatches)).map((r) => r.batchId);
     expect(ids).not.toContain(old);
     expect(ids).toContain(fresh);
+    expect(ids).toContain(mid); // 15 dias ainda é lembrado
   });
 
   it('tema desconhecido vira "sem tema"', async () => {
@@ -221,6 +224,35 @@ describe('API de estatísticas de escuta', () => {
     // e o dia/tema nulo continua somando na mesma linha
     await post(batch([entry(today(), 30)]));
     expect(await t.app.db.select().from(listenStats)).toHaveLength(1);
+  });
+
+  describe('apagar tema com estatísticas (DELETE /api/topics/:id)', () => {
+    const del = (id: string) => t.app.inject({ method: 'DELETE', url: `/api/topics/${id}`, headers: { cookie } });
+    const rowsOf = async () =>
+      (await t.app.db.select().from(listenStats)).map((r) => `${r.day}|${r.topicId ?? 'null'}|${r.seconds}`).sort();
+
+    it('mescla no balde "sem tema" quando já existe linha nula no mesmo dia', async () => {
+      const a = await makeTopic('A');
+      const d = today();
+      const ep = await t.app.db.execute(sql`insert into episodes (title, state, topic_id) values ('E', 'published', ${a.id}) returning id`);
+      await post(batch([entry(d, 100, a.id), entry(d, 7), entry(dayAgo(1), 50, a.id)]));
+      const r = await del(a.id);
+      expect(r.statusCode).toBe(204);
+      expect(await t.app.db.select().from(topics).where(eq(topics.id, a.id))).toHaveLength(0);
+      expect(await rowsOf()).toEqual([`${d}|null|107`, `${dayAgo(1)}|null|50`].sort());
+      const [e] = await t.app.db.execute(sql`select topic_id from episodes where id = ${(ep as unknown as { id: string }[])[0]!.id}`);
+      expect((e as { topic_id: string | null }).topic_id).toBeNull();
+    });
+
+    it('dois temas apagados em sequência no mesmo dia', async () => {
+      const a = await makeTopic('A');
+      const b = await makeTopic('B');
+      const d = today();
+      await post(batch([entry(d, 10, a.id), entry(d, 20, b.id), entry(d, 1)]));
+      expect((await del(a.id)).statusCode).toBe(204);
+      expect((await del(b.id)).statusCode).toBe(204);
+      expect(await rowsOf()).toEqual([`${d}|null|31`]);
+    });
   });
 
   it('GET: zera dias faltantes, ordena temas e calcula total', async () => {

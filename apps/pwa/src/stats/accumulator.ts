@@ -10,6 +10,7 @@ import type { ListeningEntry } from '@appodcast/shared';
  * O que passar disso (salto) é descartado; o que passar de MAX_EVENT_SECONDS é limitado.
  * Nunca lança: entradas inválidas são ignoradas.
  */
+/** Teto base (s de áudio) por evento; vale 5 x max(1, velocidade), ainda limitado pela regra do relógio. */
 export const MAX_EVENT_SECONDS = 5;
 /** Folga (s de áudio) para o arredondamento de currentTime e a granularidade do relógio. */
 export const EPSILON_SECONDS = 0.25;
@@ -62,7 +63,7 @@ export class ListenAccumulator {
       const speed = Number.isFinite(rate) && rate > 0 ? rate : 1;
       if (!(delta > 0) || !(elapsed > 0)) return 0; // volta, parado ou relógio que não andou
       if (delta > WALL_FACTOR * elapsed * speed + EPSILON_SECONDS) return 0; // salto
-      const credited = Math.min(delta, MAX_EVENT_SECONDS);
+      const credited = Math.min(delta, MAX_EVENT_SECONDS * Math.max(1, speed));
       this.add(this.today(), topicId, credited);
       return credited;
     } catch {

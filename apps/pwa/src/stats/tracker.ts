@@ -106,3 +106,16 @@ export function attachListenTracker(audio: TrackedAudio, opts: TrackerOptions): 
     doc?.removeEventListener('visibilitychange', onVisibility);
   };
 }
+
+/** Liga o rastreador sem nunca lançar: estatística não pode derrubar o player. Falha = sem estatística. */
+export function safeAttachListenTracker(
+  audio: TrackedAudio,
+  opts: TrackerOptions,
+  attach: typeof attachListenTracker = attachListenTracker,
+): () => void {
+  try {
+    return attach(audio, opts);
+  } catch {
+    return () => undefined;
+  }
+}

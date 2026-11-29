@@ -12,7 +12,7 @@ import { listenBatches, listenStats, topics } from '../db/schema.js';
 import { requireJsonObject } from '../feed/routes.js';
 import { computeStreak, dayInAcceptedWindow, fillDays, isValidTimeZone, localDay } from './rules.js';
 
-const BATCH_RETENTION_DAYS = 14;
+const BATCH_RETENTION_DAYS = 60;
 const querySchema = z.object({
   days: z.coerce.number().int().min(1).max(365).default(30),
   tz: z.string().default(LISTEN_DEFAULT_TZ),

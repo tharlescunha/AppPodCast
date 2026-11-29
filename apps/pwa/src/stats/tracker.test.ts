@@ -1,6 +1,6 @@
 import type { ListeningEntry } from '@appodcast/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { attachListenTracker } from './tracker';
+import { attachListenTracker, safeAttachListenTracker } from './tracker';
 
 class FakeAudio extends EventTarget {
   currentTime = 0;
@@ -149,5 +149,19 @@ describe('attachListenTracker', () => {
     t.win.dispatchEvent(new Event('pagehide'));
     await t.settle();
     expect(t.outbox.enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe('safeAttachListenTracker', () => {
+  it('fábrica que lança não propaga (o player continua a ser montado)', () => {
+    const audio = new FakeAudio();
+    const outbox = { enqueue: vi.fn(), drain: vi.fn() };
+    let off: (() => void) | undefined;
+    expect(() => {
+      off = safeAttachListenTracker(audio, { outbox, getTopicId: () => null }, () => {
+        throw new Error('boom');
+      });
+    }).not.toThrow();
+    expect(() => off!()).not.toThrow();
   });
 });

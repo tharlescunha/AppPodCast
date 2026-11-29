@@ -168,7 +168,7 @@ export const listenStats = pgTable(
   ],
 );
 
-/** Lotes já somados (idempotência de reenvio); ids com mais de 14 dias são apagados a cada escrita. */
+/** Lotes já somados (idempotência de reenvio); ids com mais de 60 dias são apagados a cada escrita. */
 export const listenBatches = pgTable('listen_batches', {
   batchId: uuid('batch_id').primaryKey(),
   createdAt: createdAt(),

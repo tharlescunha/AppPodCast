@@ -147,7 +147,19 @@ export async function topicRoutes(app: FastifyInstance): Promise<void> {
     const id = idSchema.safeParse((req.params as { id: string }).id);
     if (!id.success) return reply.code(404).send({ error: 'not_found' });
     // episodes.topic_id é ON DELETE SET NULL: os episódios ficam sem tema
-    const [row] = await db.delete(topics).where(eq(topics.id, id.data)).returning();
+    // listen_stats.topic_id também é SET NULL, mas já pode existir uma linha nula no mesmo dia (índice
+    // único parcial): antes de apagar, o histórico do tema é somado ao balde 'sem tema'.
+    const row = await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`insert into listen_stats (day, topic_id, seconds)
+            select day, null, seconds from listen_stats where topic_id = ${id.data}
+            on conflict (day) where topic_id is null
+            do update set seconds = listen_stats.seconds + excluded.seconds`,
+      );
+      await tx.execute(sql`delete from listen_stats where topic_id = ${id.data}`);
+      const [deleted] = await tx.delete(topics).where(eq(topics.id, id.data)).returning();
+      return deleted;
+    });
     if (!row) return reply.code(404).send({ error: 'not_found' });
     await deleteCovers(app.config.mediaDir, 'topic', row.id);
     return reply.code(204).send();

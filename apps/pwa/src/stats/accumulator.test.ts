@@ -107,6 +107,16 @@ describe('ListenAccumulator', () => {
     expect(tick(20, 20)).toBe(MAX_EVENT_SECONDS);
   });
 
+  it('teto acompanha a velocidade: 8 s de áudio em 4 s de relógio a 2x contam 8; salto de 20 s segue descartado', () => {
+    const { acc, tick } = setup();
+    acc.setPlaying(true);
+    tick(0, 0, 2);
+    expect(tick(4, 8, 2)).toBe(8);
+    expect(tick(4, 28, 2)).toBe(0);
+    expect(tick(20, 60, 2)).toBe(10); // 32 s de áudio em 20 s a 2x: teto 5 x 2
+    expect(acc.take()[0]!.seconds).toBe(18);
+  });
+
   it('relógio estranho: parado, para trás ou sem avançar nunca credita', () => {
     const { acc, clock } = setup();
     acc.setPlaying(true);

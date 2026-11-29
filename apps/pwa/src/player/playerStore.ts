@@ -4,7 +4,7 @@ import { listEpisodes, listTopics } from '../api';
 import { downloadsEngine, downloadsStore } from '../offline/downloadsStore';
 import { progressSync } from '../sync/instance';
 import { statsOutbox } from '../stats/instance';
-import { attachListenTracker } from '../stats/tracker';
+import { safeAttachListenTracker } from '../stats/tracker';
 import { clearLastEpisode, readLastEpisode, restoreLastEpisode, writeLastEpisode } from './lastEpisode';
 import { setupMediaSession, type MediaSessionHandle } from './media-session';
 import { Player, type PlaybackState, type TickState } from './player';
@@ -42,7 +42,7 @@ function engine(): Player {
     onEpisodeGone: (ep) => void downloadsStore().remove(ep.id).catch(() => undefined),
   });
   // estatística de escuta: observador separado do <audio> (não toca no registro de posição)
-  attachListenTracker(audio, { outbox: statsOutbox, getTopicId: () => player?.episode?.topicId ?? null });
+  safeAttachListenTracker(audio, { outbox: statsOutbox, getTopicId: () => player?.episode?.topicId ?? null });
   media = setupMediaSession(player, {
     topicName: (ep) => (ep.topicId ? topicNames.get(ep.topicId) : undefined),
   });
