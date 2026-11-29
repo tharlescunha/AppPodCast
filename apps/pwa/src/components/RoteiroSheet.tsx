@@ -1,5 +1,6 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createSheetCloser } from '../lib/sheetClose';
 import { FOCUSABLE, nextFocusIndex } from '../lib/focusTrap';
 import { readFontSize, stepFontSize, FONT_SIZES, writeFontSize } from '../lib/fontSize';
 import { Markdown } from './Markdown';
@@ -11,15 +12,18 @@ import { Markdown } from './Markdown';
  */
 export function useHistorySheet() {
   const [open, setOpen] = useState(false);
+  // um fechamento duplo e rápido não pode chamar history.back() duas vezes (sairia do player)
+  const closer = useRef(createSheetCloser(window.history, setOpen));
 
   useEffect(() => {
     if (!open) return;
-    const onPop = () => setOpen(false);
+    const onPop = () => closer.current.popped();
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, [open]);
 
   const show = useCallback(() => {
+    closer.current.reset();
     try {
       window.history.pushState({ ...(window.history.state as object | null), sheet: true }, '');
     } catch {
@@ -28,10 +32,7 @@ export function useHistorySheet() {
     setOpen(true);
   }, []);
 
-  const hide = useCallback(() => {
-    if ((window.history.state as { sheet?: boolean } | null)?.sheet) window.history.back();
-    else setOpen(false);
-  }, []);
+  const hide = useCallback(() => closer.current.close(), []);
 
   return { open, show, hide };
 }
