@@ -21,6 +21,12 @@ export interface DownloadsOptions {
   storage?: StorageManager;
 }
 
+/** Situação real de um episódio ausente da lista de publicados: apagado, desconhecida ou o DTO atual. */
+export type AbsentStatus = 'gone' | 'unknown' | EpisodeDTO;
+export type AbsentCheck = (id: string) => Promise<AbsentStatus>;
+/** No máximo estas conferências por rodada; as demais ausências ficam mantidas até a próxima. */
+export const MAX_ABSENT_CHECKS = 50;
+
 export interface ReconcileResult {
   /** baixado numa versão antiga do áudio (o arquivo velho segue tocável; a UI oferece "Atualizar") */
   stale: string[];
@@ -28,6 +34,11 @@ export interface ReconcileResult {
   missing: string[];
   /** o episódio não existe mais no servidor: o download foi apagado */
   removed: string[];
+  /**
+   * ausente da lista de publicados mas ainda existente no servidor em conversão, enviando ou com erro
+   * (ou com a situação desconhecida por falha de rede): o download foi MANTIDO, pode voltar a publicado
+   */
+  pending?: string[];
   /**
    * 'empty-list': o servidor devolveu uma lista vazia havendo downloads. Isso não prova que tudo foi
    * apagado (restauração de banco, falha), então nada foi removido.
@@ -398,7 +409,7 @@ export class Downloads {
    * Confere os downloads com a lista de episódios publicados no servidor. `current` TEM de ser a
    * lista completa (sem filtros): um episódio ausente dela é tratado como apagado/despublicado.
    */
-  reconcile(current: EpisodeDTO[]): Promise<ReconcileResult> {
+  reconcile(current: EpisodeDTO[], checkAbsent?: AbsentCheck): Promise<ReconcileResult> {
     return this.enqueue(async () => {
       const byId = new Map(current.map((e) => [e.id, e]));
       const result: ReconcileResult = { stale: [], missing: [], removed: [] };
@@ -407,8 +418,25 @@ export class Downloads {
       // de um banco restaurado. Falha segura: não remove nada.
       const emptyList = current.length === 0 && rows.length > 0;
       if (emptyList) result.skipped = 'empty-list';
+      let checks = 0;
       for (const row of rows) {
-        const now = byId.get(row.id);
+        let now = byId.get(row.id);
+        if (!emptyList && !now && checkAbsent) {
+          // fora da lista de PUBLICADOS não quer dizer apagado: pode estar em conversão (troca de áudio),
+          // enviando ou com erro e voltar. Confirma o estado real, um por vez e com teto por rodada;
+          // só remove com 404 ou rascunho. Qualquer dúvida mantém o download.
+          const verdict = checks < MAX_ABSENT_CHECKS ? (checks++, await checkAbsent(row.id)) : 'unknown';
+          if (verdict === 'gone' || (verdict !== 'unknown' && verdict.state === 'draft')) {
+            await this.removeNow(row.id);
+            result.removed.push(row.id);
+            continue;
+          }
+          if (verdict === 'unknown' || verdict.state !== 'published') {
+            (result.pending ??= []).push(row.id);
+            continue;
+          }
+          now = verdict; // voltou a publicado depois de a lista ser lida
+        }
         if (emptyList) {
           if (!(await this.hasFile(row.id, row.version))) result.missing.push(row.id);
         } else if (!now) {

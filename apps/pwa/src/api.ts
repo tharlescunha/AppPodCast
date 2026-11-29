@@ -105,7 +105,8 @@ export async function listEpisodes(params: ListParams): Promise<EpisodeDTO[]> {
   });
   return r.items;
 }
-export const getEpisode = (id: string) => request<EpisodeDTO>(`/api/episodes/${encodeURIComponent(id)}`);
+export const getEpisode = (id: string, signal?: AbortSignal) =>
+  request<EpisodeDTO>(`/api/episodes/${encodeURIComponent(id)}`, { signal });
 export const listTopics = () => request<TopicDTO[]>('/api/topics');
 
 export const markHeard = (id: string) =>

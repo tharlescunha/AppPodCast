@@ -1,8 +1,14 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { useSyncExternalStore } from 'react';
-import { listEpisodes } from '../api';
+import { ApiError, getEpisode, listEpisodes } from '../api';
 import { autoDownloadPrefs, type AutoDownloadPrefs } from './autoDownloadState';
-import { Downloads, DownloadError, type DownloadedEpisode, type DownloadsUsage } from './downloads';
+import {
+  Downloads,
+  DownloadError,
+  type AbsentStatus,
+  type DownloadedEpisode,
+  type DownloadsUsage,
+} from './downloads';
 
 export interface ActiveDownload {
   /** o episódio sendo baixado (a tela Downloads mostra título e capa dele) */
@@ -35,6 +41,8 @@ export interface DownloadsSnapshot {
   /** a última conferência recebeu uma lista vazia do servidor e manteve os downloads por segurança */
   listUnconfirmed: boolean;
 }
+
+const ABSENT_CHECK_TIMEOUT_MS = 8000;
 
 export type DownloadsLike = Pick<Downloads, 'download' | 'remove' | 'list' | 'usage' | 'reconcile'>;
 
@@ -102,6 +110,8 @@ export class DownloadsStore {
     private readonly opts: {
       supported?: boolean;
       listAll?: () => Promise<EpisodeDTO[]>;
+      /** Busca um episódio pelo id (a conferência de ausentes da lista de publicados). */
+      getOne?: (id: string, signal: AbortSignal) => Promise<EpisodeDTO>;
       now?: () => number;
       isOnline?: () => boolean;
     } = {},
@@ -249,6 +259,22 @@ export class DownloadsStore {
   }
 
   /**
+   * Estado real de um episódio que não veio na lista de publicados: 404 = apagado, senão o DTO. Erro de
+   * rede, 5xx, 401 ou tempo esgotado = 'unknown' (nunca remove o download).
+   */
+  private async checkAbsent(id: string): Promise<AbsentStatus> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ABSENT_CHECK_TIMEOUT_MS);
+    try {
+      return await (this.opts.getOne ?? ((i, signal) => getEpisode(i, signal)))(id, ctrl.signal);
+    } catch (e) {
+      return e instanceof ApiError && e.status === 404 ? 'gone' : 'unknown';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * Confere os downloads com o servidor. Usa SEMPRE a lista completa e sem filtros de episódios
    * publicados (a Início e a Biblioteca filtrada mostram só um recorte: um episódio fora do recorte
    * não está apagado). Silencioso: sem rede ou com erro, não faz nada.
@@ -260,7 +286,7 @@ export class DownloadsStore {
     const run = async () => {
       if ((await this.downloads.list()).length === 0) return;
       const all = await (this.opts.listAll ?? (() => listEpisodes({})))();
-      const r = await this.downloads.reconcile(all);
+      const r = await this.downloads.reconcile(all, (id) => this.checkAbsent(id));
       const byId = new Map(all.map((e) => [e.id, e]));
       const fresh: Record<string, EpisodeDTO> = {};
       for (const id of [...r.stale, ...r.missing]) {

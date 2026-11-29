@@ -1,7 +1,8 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { Downloads } from './downloads';
+import { Downloads, MAX_ABSENT_CHECKS, type AbsentStatus } from './downloads';
 import { createDownloadsIndex } from './downloads-index';
+import { ApiError } from '../api';
 import { DownloadsStore, messageOf } from './downloadsStore';
 import { asCaches, bytesOf, FakeCacheStorage, splitChunks, streamResponse } from './fakes.test-helper';
 
@@ -129,6 +130,101 @@ describe('reconcile com lista vazia (falha segura)', () => {
     all = [ep('a')];
     await store.reconcileNow();
     expect(store.getSnapshot().listUnconfirmed).toBe(false);
+  });
+});
+
+describe('reconcile de ausentes da lista de publicados (troca de áudio em conversão)', () => {
+  const withState = (id: string, state: string): EpisodeDTO => ({ ...ep(id), state }) as unknown as EpisodeDTO;
+
+  async function setup(ids: string[]) {
+    const t = make();
+    for (const id of ids) await t.dl.download(ep(id));
+    return t;
+  }
+  const ids = async (t: ReturnType<typeof make>) => (await t.dl.list()).map((x) => x.id).sort();
+
+  it('processing, uploading e error mantêm o download (pending); 404 e draft removem', async () => {
+    const t = await setup(['proc', 'upl', 'err', 'gone', 'draft', 'pub']);
+    const verdicts: Record<string, AbsentStatus> = {
+      proc: withState('proc', 'processing'),
+      upl: withState('upl', 'uploading'),
+      err: withState('err', 'error'),
+      gone: 'gone',
+      draft: withState('draft', 'draft'),
+    };
+    const asked: string[] = [];
+    const r = await t.dl.reconcile([ep('pub')], async (id) => {
+      asked.push(id);
+      return verdicts[id]!;
+    });
+    expect(r.removed.sort()).toEqual(['draft', 'gone']);
+    expect(r.pending?.sort()).toEqual(['err', 'proc', 'upl']);
+    expect(await ids(t)).toEqual(['err', 'proc', 'pub', 'upl']);
+    expect(asked.sort()).toEqual(['draft', 'err', 'gone', 'proc', 'upl']); // 'pub' nem é consultado
+    expect(t.audio.paths().sort()).toEqual(['err', 'proc', 'pub', 'upl'].map((i) => path(i)));
+  });
+
+  it('erro de rede/5xx/401 (desconhecido): mantém tudo', async () => {
+    const t = await setup(['a', 'b']);
+    const r = await t.dl.reconcile([ep('z')], async () => 'unknown');
+    expect(r.removed).toEqual([]);
+    expect(r.pending?.sort()).toEqual(['a', 'b']);
+    expect(await ids(t)).toEqual(['a', 'b']);
+  });
+
+  it('lista vazia continua falhando seguro: nenhuma conferência, nada removido', async () => {
+    const t = await setup(['a']);
+    const check = vi.fn(async () => 'gone' as AbsentStatus);
+    const r = await t.dl.reconcile([], check);
+    expect(check).not.toHaveBeenCalled();
+    expect(r).toEqual({ stale: [], missing: [], removed: [], skipped: 'empty-list' });
+    expect(await ids(t)).toEqual(['a']);
+  });
+
+  it('ausente que já voltou a publicado segue as regras normais (stale por versão)', async () => {
+    const t = await setup(['a']);
+    const r = await t.dl.reconcile([ep('z')], async () => ({ ...ep('a', 'v2'), state: 'published' }) as unknown as EpisodeDTO);
+    expect(r).toEqual({ stale: ['a'], missing: [], removed: [] });
+  });
+
+  it('teto por rodada: só MAX_ABSENT_CHECKS conferências, em sequência; o resto fica mantido', async () => {
+    const t = await setup(Array.from({ length: MAX_ABSENT_CHECKS + 3 }, (_, i) => `e${String(i).padStart(2, '0')}`));
+    let running = 0;
+    let maxRunning = 0;
+    let calls = 0;
+    const r = await t.dl.reconcile([ep('z')], async () => {
+      calls++;
+      running++;
+      maxRunning = Math.max(maxRunning, running);
+      await tick();
+      running--;
+      return 'gone';
+    });
+    expect(calls).toBe(MAX_ABSENT_CHECKS);
+    expect(maxRunning).toBe(1);
+    expect(r.removed).toHaveLength(MAX_ABSENT_CHECKS);
+    expect(r.pending).toHaveLength(3);
+    expect(await ids(t)).toHaveLength(3);
+  });
+
+  it('sem verificador (uso antigo), o comportamento é o de sempre', async () => {
+    const t = await setup(['a', 'b']);
+    const r = await t.dl.reconcile([ep('b')]);
+    expect(r).toEqual({ stale: [], missing: [], removed: ['a'] });
+  });
+
+  it('o store confere via getOne: 404 remove, 500/rede mantém, processing mantém', async () => {
+    const t = await setup(['gone', 'boom', 'net', 'proc']);
+    const getOne = vi.fn(async (id: string) => {
+      if (id === 'gone') throw new ApiError(404, 'not_found', 'x');
+      if (id === 'boom') throw new ApiError(500, 'error', 'x');
+      if (id === 'net') throw new TypeError('fetch failed');
+      return withState(id, 'processing');
+    });
+    const store = new DownloadsStore(t.dl, { supported: true, listAll: async () => [ep('z')], getOne });
+    await store.reconcileNow();
+    expect(await ids(t)).toEqual(['boom', 'net', 'proc']);
+    expect(getOne).toHaveBeenCalledTimes(4);
   });
 });
 

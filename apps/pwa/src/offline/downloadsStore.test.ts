@@ -119,7 +119,7 @@ describe('DownloadsStore', () => {
     const store = new DownloadsStore(f.impl, { supported: true, listAll });
     await store.reconcileNow();
     expect(listAll).toHaveBeenCalledTimes(1);
-    expect(f.impl.reconcile).toHaveBeenCalledWith(all);
+    expect(f.impl.reconcile).toHaveBeenCalledWith(all, expect.any(Function));
     const s = store.getSnapshot();
     expect(s.stale).toEqual(['a']);
     expect(s.missing).toEqual(['b']);
