@@ -1,4 +1,4 @@
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { and, asc, eq } from 'drizzle-orm';
 import type { Config } from '../config.js';
@@ -60,6 +60,28 @@ export function startTtsWorker(db: Db, config: Config, opts: TtsWorkerOptions = 
       .update(ttsJobs)
       .set({ status: 'queued', doneChunks: 0, updatedAt: new Date() })
       .where(eq(ttsJobs.status, 'running'));
+  }
+
+  /**
+   * Varredura na partida: apaga sobras de `<mediaDir>/tmp/tts/*` de execuções anteriores (queda do
+   * processo, disco cheio). Só mexe dentro de tmp/tts e poupa o diretório de job `running`.
+   * Premissa: UM worker por instalação; no boot nenhum job está de fato rodando (os `running`
+   * órfãos são recolocados na fila e têm o próprio diretório recriado ao serem processados).
+   */
+  async function sweepTmp(): Promise<void> {
+    try {
+      const root = join(config.mediaDir, 'tmp', 'tts');
+      const entries = await readdir(root).catch(() => [] as string[]);
+      if (entries.length === 0) return;
+      const running = await db.select({ id: ttsJobs.id }).from(ttsJobs).where(eq(ttsJobs.status, 'running'));
+      const keep = new Set(running.map((r) => r.id));
+      for (const name of entries) {
+        if (keep.has(name)) continue;
+        await rm(join(root, name), { recursive: true, force: true });
+      }
+    } catch {
+      console.error('tts worker: falha na varredura de tmp/tts');
+    }
   }
 
   async function processOne(): Promise<number> {
@@ -206,6 +228,9 @@ export function startTtsWorker(db: Db, config: Config, opts: TtsWorkerOptions = 
       return 0;
     });
   }
+
+  // antes de qualquer claim: runOnce encadeia em `chain`
+  chain = sweepTmp();
 
   const tick = () => {
     if (stopped) return;

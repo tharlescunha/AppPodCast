@@ -124,6 +124,13 @@ describe('PUBLIC_BASE_URL', () => {
     expect([c.feedRateLimitMax, c.feedRateLimitWindowMs]).toEqual([5, 1000]);
     expect(() => cfg(undefined, { FEED_RATE_LIMIT_MAX: '0' })).toThrow(/FEED_RATE_LIMIT_MAX/);
   });
+
+  it('variável vazia (docker-compose repassa ${VAR:-}) vale o padrão, não 0', () => {
+    for (const v of ['', '  ']) {
+      const c = cfg(undefined, { FEED_RATE_LIMIT_MAX: v, FEED_RATE_LIMIT_WINDOW_MS: v });
+      expect([c.feedRateLimitMax, c.feedRateLimitWindowMs]).toEqual([30, 600_000]);
+    }
+  });
 });
 
 describe('TTS_URL / TTS_TIMEOUT_MS', () => {

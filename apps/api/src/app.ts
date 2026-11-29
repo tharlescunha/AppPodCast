@@ -14,6 +14,7 @@ import { audioRoutes } from './media/audio-route.js';
 import { ttsRoutes } from './tts/routes.js';
 import { uploadRoutes } from './uploads/routes.js';
 import { registerCsrfGuard } from './csrf.js';
+import { serializeErr } from './log-serializers.js';
 import { createDb, type Db } from './db/client.js';
 
 declare module 'fastify' {
@@ -46,14 +47,7 @@ export async function buildApp(config: Config, buildOpts: BuildAppOptions = {}):
           };
         },
         // mensagens/stack de erro podem repetir a URL (ex.: "Route GET:/feed/<token>/... not found")
-        err(err: Error & { code?: string }) {
-          return {
-            type: err.name,
-            message: scrubFeedText(String(err.message)),
-            stack: scrubFeedText(err.stack ?? ''),
-            code: err.code,
-          };
-        },
+        err: serializeErr,
       },
       hooks: {
         // o campo `msg` (texto livre) não passa por serializador: limpa aqui, por último recurso

@@ -202,6 +202,38 @@ describe('worker de texto para áudio', () => {
     expect(await tmpDirs()).toEqual([]);
   });
 
+  it('varredura na partida: apaga sobras de tmp/tts antes do primeiro claim e não toca em nada fora dele', async () => {
+    const tts = join(mediaDir(), 'tmp', 'tts');
+    await mkdir(join(tts, 'job-antigo-1'), { recursive: true });
+    await writeFile(join(tts, 'job-antigo-1', '0.wav'), 'lixo');
+    await mkdir(join(tts, 'job-antigo-2'), { recursive: true });
+    await writeFile(join(tts, 'arquivo-solto.wav'), 'lixo');
+    await mkdir(join(mediaDir(), 'tmp', 'uploads'), { recursive: true });
+    await writeFile(join(mediaDir(), 'tmp', 'uploads', 'parte.bin'), 'nao apagar');
+    await mkdir(join(mediaDir(), 'audio'), { recursive: true });
+    await writeFile(join(mediaDir(), 'audio', 'x.m4a'), 'nao apagar');
+    const w = makeWorker();
+    expect(await w.runOnce()).toBe(0); // fila vazia: só a varredura rodou
+    await w.stop();
+    expect(await tmpDirs()).toEqual([]);
+    expect(await exists(join(mediaDir(), 'tmp', 'uploads', 'parte.bin'))).toBe(true);
+    expect(await exists(join(mediaDir(), 'audio', 'x.m4a'))).toBe(true);
+  });
+
+  it('varredura na partida não apaga o diretório de um job `running` (outra instância)', async () => {
+    const id = await newJob();
+    const job = (await getJob(id))!;
+    await t.app.db.update(ttsJobs).set({ status: 'running' }).where(eq(ttsJobs.id, job.id));
+    const keep = join(mediaDir(), 'tmp', 'tts', job.id);
+    await mkdir(keep, { recursive: true });
+    await writeFile(join(keep, '0.wav'), 'em uso');
+    await mkdir(join(mediaDir(), 'tmp', 'tts', 'orfao'), { recursive: true });
+    const w = makeWorker();
+    await w.stop(); // stop aguarda a cadeia (varredura) sem processar jobs
+    expect(await exists(join(keep, '0.wav'))).toBe(true);
+    expect(await tmpDirs()).toEqual([job.id]);
+  });
+
   it('apagar o episódio no meio do job: sem erro, sem sobras, sem WAV', async () => {
     const id = await newJob();
     fake.holdAt = 2;

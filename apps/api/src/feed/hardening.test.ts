@@ -32,6 +32,14 @@ describe('S1: nenhum caminho de log/resposta repete o token', () => {
     t.app.get('/x/boom2', async () => {
       throw new Error(`falhou em /feed/${token}/feed.xml e //Feed/${token}`);
     });
+    t.app.get('/x/boom3', async () => {
+      throw Object.assign(new Error('externo'), {
+        statusCode: 502,
+        code: 'E_UP',
+        detail: 'Key (token)=(linha-secreta) already exists.',
+        cause: Object.assign(new Error(`causa em /feed/${token}/feed.xml`), { code: 'ECONNRESET' }),
+      });
+    });
   });
   afterAll(async () => {
     await t.app.close();
@@ -125,6 +133,14 @@ describe('S1: nenhum caminho de log/resposta repete o token', () => {
     expect(res.body).not.toContain(token);
     expect(logs()).toContain('falha simulada');
     expect(logs()).not.toContain(token);
+  });
+
+  it('erro com cause/statusCode/code: logados, com o token redigido e sem `detail`', async () => {
+    await t.app.inject({ method: 'GET', url: '/x/boom3' });
+    const entry = chunks.map((c) => JSON.parse(c) as Record<string, any>).find((l) => l.err?.cause);
+    expect(entry?.err).toMatchObject({ code: 'E_UP', statusCode: 502, cause: { code: 'ECONNRESET' } });
+    expect(logs()).not.toContain(token);
+    expect(logs()).not.toContain('linha-secreta');
   });
 
   it('erro cuja mensagem contém a URL é redigido (msg e err)', async () => {

@@ -6,6 +6,9 @@ const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']
 /** Prefixo dos valores de exemplo do .env.example (ex.: troque-esta-senha); recusados em produção. */
 export const PLACEHOLDER_PREFIX = 'troque';
 
+/** Variável vazia (ou só espaços) equivale a não definida. */
+const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
+
 const envSchema = z.object({
   // Ou DATABASE_URL pronta, ou as partes POSTGRES_* (a senha é codificada na URL por nós).
   DATABASE_URL: z.string().optional(),
@@ -39,8 +42,9 @@ const envSchema = z.object({
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(5),
   LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1).default(60_000),
   // Feed RSS privado: falhas de token permitidas por IP na janela (sucessos nunca consomem).
-  FEED_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(30),
-  FEED_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1).default(600_000),
+  // Vazio = não definido (o docker-compose repassa `${VAR:-}`): vale o padrão, nunca 0.
+  FEED_RATE_LIMIT_MAX: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).default(30)),
+  FEED_RATE_LIMIT_WINDOW_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).default(600_000)),
   // Origem pública (ex.: https://podcast.seudominio.com) usada nas URLs do feed. Vazio = deduzir
   // de Host / X-Forwarded-Proto.
   PUBLIC_BASE_URL: z.string().optional(),
@@ -48,7 +52,7 @@ const envSchema = z.object({
   // desligado. TTS_TIMEOUT_MS é o tempo limite de CADA bloco de texto sintetizado.
   TTS_URL: z.string().optional(),
   TTS_TIMEOUT_MS: z.preprocess(
-    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    emptyToUndefined,
     z.coerce.number().int().min(1000).default(120_000),
   ),
 });
