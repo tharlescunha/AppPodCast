@@ -25,7 +25,7 @@ const db = () => t.app.db;
 const inject = (url: string, headers: Record<string, string> = {}, method: 'GET' | 'HEAD' = 'GET') =>
   t.app.inject({ method, url, headers });
 const admin = (method: 'GET' | 'PUT' | 'POST', url: string, payload?: unknown) =>
-  t.app.inject({ method, url, headers: { cookie }, payload: payload as object | undefined });
+  t.app.inject({ method, url, headers: { cookie }, payload: (payload ?? (method === 'GET' ? undefined : {})) as object | undefined });
 
 async function enable(): Promise<string> {
   const res = await admin('PUT', '/api/feed/settings', { enabled: true });

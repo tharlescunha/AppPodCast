@@ -46,7 +46,8 @@ describe('redactFeedUrl', () => {
     expect(redactFeedUrl(`/feed/${T}/audio/xyz.mp3`)).toBe('/feed/***/audio/xyz.mp3');
     expect(redactFeedUrl(`/feed/${T}/capa/episode/1?v=2`)).toBe('/feed/***/capa/episode/1?v=2');
     expect(redactFeedUrl(`/feed/${T}`)).toBe('/feed/***');
-    expect(redactFeedUrl('/feed/')).toBe('/feed/***');
+    expect(redactFeedUrl('/feed/')).toBe('/feed/');
+    expect(redactFeedUrl('/feed/SEGREDO-CURTO')).toBe('/feed/***');
   });
   it('percent-encoding, barras duplas, URL absoluta e caixa não escapam', () => {
     expect(redactFeedUrl(`/%66eed/${T}/feed.xml`)).not.toContain(T);

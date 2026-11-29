@@ -11,7 +11,7 @@ import type { Db } from '../db/client.js';
 import { episodes, feedSettings, topics } from '../db/schema.js';
 import { resolveInsideMedia, serveFile } from '../media/serve.js';
 import { buildFeedXml, type FeedItem } from './rss.js';
-import { generateFeedToken, tokensEqual } from './token.js';
+import { generateFeedToken, isFeedPath, tokensEqual } from './token.js';
 
 const uuid = z.string().uuid();
 const AUDIO_FILE_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\.[a-z0-9]{1,5})?$/i;
@@ -58,16 +58,51 @@ export function publicBaseUrl(req: FastifyRequest, configured: string | undefine
 
 /** Cabeçalhos de TODA resposta de /feed: nada indexável, nada de Referer, nada em cache. */
 function feedHeaders(_req: FastifyRequest, reply: FastifyReply, done: () => void): void {
+  setFeedHeaders(reply);
+  done();
+}
+
+function setFeedHeaders(reply: FastifyReply): void {
   reply
     .header('Cache-Control', 'private, no-store')
     .header('X-Robots-Tag', 'noindex, nofollow')
     .header('Referrer-Policy', 'no-referrer');
-  done();
 }
 
-/** 404 único: feed desligado, sem token e token errado são indistinguíveis (corpo e cabeçalhos). */
-function uniformNotFound(reply: FastifyReply): FastifyReply {
+/**
+ * 404 único (também é o 404 padrão do app): feed desligado, sem token, token errado, rota
+ * inexistente e método não suportado são indistinguíveis (corpo e cabeçalhos) e nunca repetem a URL.
+ */
+export function uniformNotFound(reply: FastifyReply): FastifyReply {
+  setFeedHeaders(reply);
   return reply.code(404).send({ error: 'not_found' });
+}
+
+/**
+ * Guarda precoce (antes de qualquer parser de corpo): sob /feed, inclusive formas não canônicas
+ * (`//Feed`, `/api/%2e%2e/feed`), só GET/HEAD existem; o resto responde o 404 uniforme (e não 415).
+ */
+export function registerFeedGuards(app: FastifyInstance): void {
+  app.addHook('onRequest', async (req, reply) => {
+    if (!isFeedPath(req.url)) return;
+    setFeedHeaders(reply);
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      uniformNotFound(reply);
+      return reply;
+    }
+  });
+}
+
+/** Rotas de estado do painel só aceitam JSON (objeto): fecha POST de formulário/texto de outra origem. */
+async function requireJsonObject(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+  if (!/^application\/json\s*(;|$)/.test(ct)) {
+    return reply.code(415).send({ error: 'unsupported_media_type', message: 'Envie application/json.' });
+  }
+  const b = req.body;
+  if (typeof b !== 'object' || b === null || Array.isArray(b)) {
+    return reply.code(422).send({ error: 'validation_error', message: 'O corpo deve ser um objeto JSON.' });
+  }
 }
 
 const ALL_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
@@ -285,6 +320,7 @@ export async function feedRoutes(app: FastifyInstance): Promise<void> {
   // ------------------------------------------------------------------ painel (com cookie)
 
   const auth = { preHandler: app.requireAuth };
+  const authJson = { preHandler: [app.requireAuth, requireJsonObject] };
 
   async function settingsDto(req: FastifyRequest, row: Row | undefined): Promise<FeedSettingsDTO> {
     const base = publicBaseUrl(req, config.publicBaseUrl);
@@ -312,7 +348,7 @@ export async function feedRoutes(app: FastifyInstance): Promise<void> {
     return settingsDto(req, await loadSettings(db));
   });
 
-  app.put('/api/feed/settings', auth, async (req, reply) => {
+  app.put('/api/feed/settings', authJson, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const parsed = feedSettingsInputSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -338,7 +374,7 @@ export async function feedRoutes(app: FastifyInstance): Promise<void> {
     return settingsDto(req, await loadSettings(db));
   });
 
-  app.post('/api/feed/regenerate', auth, async (req, reply) => {
+  app.post('/api/feed/regenerate', authJson, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const now = new Date();
     const token = generateFeedToken();

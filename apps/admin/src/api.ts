@@ -154,4 +154,4 @@ export const audioUrl = (id: string) => `/api/episodes/${id}/audio`;
 export const getFeedSettings = () => request<FeedSettingsDTO>('/api/feed/settings');
 export const setFeedEnabled = (enabled: boolean) =>
   request<FeedSettingsDTO>('/api/feed/settings', { method: 'PUT', json: { enabled } });
-export const regenerateFeed = () => request<FeedSettingsDTO>('/api/feed/regenerate', { method: 'POST' });
+export const regenerateFeed = () => request<FeedSettingsDTO>('/api/feed/regenerate', { method: 'POST', json: {} });
