@@ -442,3 +442,71 @@ e2e/smoke.spec.ts
 - [ ] **Step 3: Implementar** — `TopicSelect` (select acessível com "Sem tema", os temas existentes e "+ Novo tema…" que abre um campo inline para o nome e cria o tema via `createTopic`, já selecionando-o; erros de validação/duplicidade em pt-BR); na página Enviar, o seletor fica acima da área de soltar arquivos, lembra a última escolha em `localStorage` (try/catch) e mostra o tema em cada item da fila; a página Episódios ganha seleção por checkbox (com "selecionar todos" do filtro atual) e uma barra "Mover para tema…" que usa `bulkMoveToTopic` e mostra o resumo ("5 movidos, 1 falhou"). Visual no padrão do painel (Task 11).
 - [ ] **Step 4: Rodar e ver passar** — `npm run test -w apps/admin` e `npm run build -w apps/admin`. Se a API local (Postgres de teste em 127.0.0.1:55433) estiver acessível, conferir no navegador: criar o tema "Política" no seletor, enviar 3 arquivos pequenos, ver os 3 no tema; mover 2 para "Agronomia" pela lista; senão, dizer que não foi possível.
 - [ ] **Step 5: Commit** — `git commit -m "feat(admin): tema no envio e mover em lote"`
+
+---
+
+## Fase 2 — melhorias pedidas pelo dono (2026-11-28)
+
+> O dono liberou continuar o desenvolvimento ("do jeito que imaginar"): fechar as lacunas conhecidas e adicionar as ideias propostas. As regras da Fase 1 continuam valendo (Global Constraints, pt-BR, LF, sem NUL cru, TDD, revisão por tarefa). Docker e o Postgres de teste (127.0.0.1:55433) estão funcionando. O app de teste do dono roda no projeto compose `appodcast-local` (porta 8080) — NÃO derrubar nem recriar esse projeto; use projetos de teste próprios (`appodcast-*`) nas verificações com Docker.
+
+### Task 19: Organização — "Sem tema", ordem dos temas e reabrir no último episódio
+
+**Files:** `apps/api/src/topics/routes.ts` (+ teste), `apps/admin/src/pages/Topics.tsx`, `apps/admin/src/api.ts`, `apps/pwa/src/pages/{Home,Library,Topic}.tsx`, `apps/pwa/src/api.ts`, `apps/pwa/src/player/` (restauração), testes correspondentes.
+
+**Interfaces:**
+- API: `POST /api/topics/reorder { topicIds: string[] }` (transação; lista parcial renumera o resto depois, como no reorder de episódios; ids inexistentes → 422); `GET /api/topics` passa a vir ordenado por `order` e depois nome (a coluna `order` já existe em `topics`; nova migração só se faltar índice/default). Novos temas entram no fim.
+- Admin: botões subir/descer na página Temas (acessíveis, com foco e aria-labels) que chamam o reorder.
+- PWA: card/entrada "Sem tema" (rota `/tema/sem-tema`, lista `topicId=none`, "Reproduzir tudo", baixar tudo) aparece na grade de temas do Início e como opção no filtro da Biblioteca somente se existir episódio sem tema; a ordem dos temas segue a do servidor.
+- PWA: reabrir o app já mostra o último episódio no mini-player, PAUSADO, na posição salva (nunca toca sozinho): guardar `{episodeId, listIds}` em localStorage (try/catch) a cada troca de episódio; no início da sessão (após sync/pull) carregar via `Player.loadPaused(queue)`; se o episódio foi removido/despublicado, limpar sem erro.
+
+- [ ] Step 1: testes que falham (reorder parcial/completo/id estranho/transação; ordem do GET; entrada "Sem tema" só quando há órfãos; restauração: lembra, carrega pausado na posição, ignora episódio removido, não dispara play).
+- [ ] Step 2: rodar e ver falhar.
+- [ ] Step 3: implementar.
+- [ ] Step 4: rodar suites (api com banco, admin, pwa) e builds.
+- [ ] Step 5: commits pequenos (`feat(api): ordenar temas`, `feat(pwa): sem tema e ultimo episodio`).
+
+### Task 20: Texto — Markdown seguro, roteiro no player e busca no roteiro
+
+**Files:** `apps/pwa/src/components/Markdown.tsx` (+ util), `apps/pwa/src/pages/{Episode,PlayerScreen}.tsx`, `apps/admin/src/pages/EpisodeEdit.tsx` (prévia), `apps/api/src/episodes/{queries.ts,routes.ts}` (busca), testes.
+
+**Interfaces:**
+- `renderMarkdown(src: string)` devolve elementos React (ou HTML sanitizado): suporta títulos, negrito/itálico, listas, links (somente http/https/mailto, `rel="noopener noreferrer"`, `target=_blank`), código, citação, parágrafos; NUNCA `dangerouslySetInnerHTML` sem sanitização; HTML cru do texto é escapado/removido; imagens desligadas. Preferir uma biblioteca pequena e consolidada (por exemplo `marked` + `DOMPurify`, ou `react-markdown` sem plugins de HTML) ou um renderizador próprio de subconjunto testado contra payloads XSS. Descrição e roteiro usam o mesmo componente.
+- PWA: botão "Texto" no player completo abre uma folha com o roteiro (Markdown) do episódio atual (rolável, tamanho da fonte A−/A+ guardado em localStorage; funciona offline porque o DTO vem do índice de downloads quando baixado).
+- Admin: prévia (alternar Editar/Prévia) para descrição e roteiro.
+- API: `q` passa a buscar também em `notes`; a Biblioteca do PWA mostra o trecho onde casou quando título/descrição não casam (o servidor devolve `matchSnippet?: string` no DTO de listagem quando `q` está presente; escapar na UI).
+
+- [ ] Step 1: testes (payloads XSS clássicos neutralizados: `<script>`, `javascript:` em link, `onerror`, `<img>`, HTML dentro de código; links externos com rel; listas aninhadas; snippet com acentos; busca em notes sem acento).
+- [ ] Steps 2-5 como acima; commits `feat(pwa): markdown seguro e roteiro no player`, `feat(api): busca no roteiro`.
+
+### Task 21: Downloads automáticos por tema
+
+**Files:** `apps/pwa/src/offline/autoDownload.ts` (+ teste), `apps/pwa/src/pages/{Topic,Settings,Downloads}.tsx`, `apps/pwa/src/offline/downloadsStore.ts`.
+
+**Interfaces:** preferência por tema `autoDownload: boolean` (IndexedDB/localStorage com try/catch) com interruptor "Manter os novos episódios baixados" na página do tema; uma rotina `runAutoDownload(deps)` roda ao abrir o app, ao voltar online e ao ficar visível (throttle de 10 min): para cada tema marcado, baixa os episódios publicados ainda não baixados, usando a fila existente (um por vez), respeitando: (a) NÃO baixa se a conexão for celular — usa `navigator.connection` (`type === 'cellular'` ou `saveData`) quando existir; onde a API não existe (iOS Safari) pergunta UMA vez por sessão ("Baixar agora usando seus dados?") e guarda a resposta só para a sessão; (b) limite de espaço configurável em Ajustes ("Parar de baixar acima de X GB", padrão 2 GB, usa `usage()`/`estimate()`); (c) nunca remove nada automaticamente além do que o reconcile já remove; (d) mostra na página Downloads o motivo quando pula ("sem Wi-Fi", "limite atingido").
+
+- [ ] Step 1: testes puros de `runAutoDownload` (seleção dos episódios, throttle, rede celular/saveData, sem API de conexão → pergunta uma vez, limite de espaço, falha de um não bloqueia os outros, idempotência).
+- [ ] Steps 2-5; commit `feat(pwa): downloads automaticos por tema`.
+
+### Task 22: Feed RSS privado (ouvir em outros apps de podcast)
+
+**Files:** `apps/api/src/feed/{routes.ts,token.ts,xml.ts}` (+ testes), migração (tabela de configuração do feed), `gateway/nginx.conf` (rota `/feed/`), `apps/admin/src/pages/Settings.tsx` (nova) + rota/menu, README.
+
+**Interfaces / segurança** (esta tarefa expõe conteúdo SEM cookie, então o desenho é conservador):
+- O feed é DESLIGADO por padrão. No painel (Ajustes): ligar/desligar, mostrar a URL do feed geral e a de cada tema (botão copiar) e "Gerar novo endereço" (revoga o anterior imediatamente).
+- Token: 32 bytes aleatórios (base64url), guardado no banco; comparação em tempo constante; limite de tentativas por IP; resposta 404 uniforme (sem diferenciar token errado de feed desligado); o token NUNCA aparece em logs (redigir a URL nos logs do Fastify e do nginx para `/feed/***`).
+- Rotas (sem cookie): `GET /feed/:token/feed.xml` (todos os publicados), `GET /feed/:token/tema/:topicId.xml`, `GET /feed/:token/audio/:episodeId` (Range/ETag/If-Range, reaproveitando o streamer existente), `GET /feed/:token/capa/:kind/:id` (webp 512). Só episódios `published`. Somente leitura. `Cache-Control: private, no-store` no XML; `X-Robots-Tag: noindex`.
+- RSS 2.0 + namespace iTunes: `<itunes:author>`, `<itunes:image>` (capa do tema/episódio, herdando), `<enclosure url length type>` (mime real do arquivo), `<guid isPermaLink="false">` estável (id do episódio), `<pubDate>` (createdAt), `<itunes:duration>`, descrição em texto simples (Markdown convertido), `<itunes:episode>` pela ordem dentro do tema. XML sempre escapado; títulos com emoji, `&` e `<` testados.
+- A URL pública vem de `PUBLIC_BASE_URL` (env, ex.: `https://podcast.seudominio.com`); padrão: deduzida do `Host` / `X-Forwarded-Proto`.
+- Gateway: `location /feed/` → API com `proxy_buffering off`, sem log da URL do token.
+
+- [ ] Step 1: testes (feed desligado → 404; token errado → 404 idêntico; token certo → XML válido e escapado; só publicados; Range no áudio do feed; regenerar invalida o antigo; rate limit; token ausente dos logs; XML bem formado verificado com parser).
+- [ ] Steps 2-5; commits `feat(api): feed rss privado`, `feat(admin): ajustes do feed`, `docs: feed rss`.
+
+### Task 23: Texto para áudio local (opcional, perfil `tts` do compose)
+
+**Files:** `docker-compose.yml` (serviço `tts` sob `profiles: ["tts"]`), `tts/` (Dockerfile + servidor HTTP mínimo em torno do Piper com voz pt-BR), `apps/api/src/tts/{routes.ts,worker.ts,client.ts}` (+ testes), `apps/admin/src/pages/CreateFromText.tsx`, README.
+
+**Interfaces:** o painel ganha "Criar do texto": título, tema, voz, caixa de texto (Markdown simples → texto falado), botão Gerar; `POST /api/tts { title, text, topicId?, voice? }` cria um episódio `processing` e enfileira um job; o worker divide o texto em blocos (≈ 1000 caracteres, por parágrafo/frase), sintetiza cada bloco no serviço `tts` (`POST http://tts:5002/synthesize {text, voice}` → WAV), concatena e entrega ao pipeline existente (WAV → m4a; estados `processing → draft`; erro com "Tentar de novo"); progresso por blocos visível no painel; texto original guardado em `notes` do episódio; limite de tamanho (ex.: 60 000 caracteres) com erro claro. Se o serviço `tts` não estiver no ar, `GET /api/tts/status` devolve `{available:false}` e a página mostra como habilitar (`docker compose --profile tts up -d`); o resto do app não depende dele. A imagem do TTS baixa a voz no build (sem rede em tempo de execução) e roda como não-root; sem GPU.
+
+- [ ] Step 1: testes (divisão em blocos por frases/limite, serviço fora do ar → status e erro claros, job idempotente/retry, limite de tamanho, estados do episódio, concatenação de WAVs com cabeçalhos corretos usando fixtures geradas).
+- [ ] Steps 2-5 + verificação real com o perfil `tts` num projeto de teste (`appodcast-tts-test`): gerar um episódio curto e tocá-lo; commits `feat(tts): servico piper`, `feat(api): criar episodio do texto`, `feat(admin): criar do texto`.
