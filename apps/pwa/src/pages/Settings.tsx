@@ -4,6 +4,7 @@ import { logout } from '../api';
 import { clearCachedUsername, logoutOutcome } from '../session';
 import { useUser } from '../components/Layout';
 import { ChevronIcon } from '../components/Icons';
+import { forgetPlayedOnSignOut } from '../player/playerStore';
 
 export function Settings() {
   const user = useUser();
@@ -23,6 +24,7 @@ export function Settings() {
     const outcome = logoutOutcome(failure);
     if (outcome === 'done') {
       clearCachedUsername();
+      forgetPlayedOnSignOut();
       navigate('/login', { replace: true });
       return;
     }

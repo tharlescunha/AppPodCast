@@ -823,3 +823,101 @@ describe('Player: timer de soneca', () => {
     expect(c.player.getState().sleep.active).toBe(false);
   });
 });
+
+describe('Player: carregar pausado (reabrir no último episódio)', () => {
+  it('loadPaused carrega o episódio SEM tocar e fica pausado', () => {
+    const c = setup();
+    c.player.loadPaused(q(['a', 'b'], 'b'));
+    expect(c.audio.src).toBe('/a/b');
+    expect(c.audio.playCalls).toBe(0);
+    expect(c.audio.paused).toBe(true);
+    const s = c.player.getState();
+    expect(s.episode?.id).toBe('b');
+    expect(s.paused).toBe(true);
+    expect(s.buffering).toBe(false);
+    expect(s.needsGesture).toBe(false);
+    expect(c.player.queueItems.map((e) => e.id)).toEqual(['a', 'b']);
+  });
+
+  it('usa a semântica de resume: posiciona na posição salva ao chegar o loadedmetadata', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 120);
+    c.player.loadPaused(q(['a']));
+    await loaded(c);
+    expect(c.audio.currentTime).toBe(120);
+    expect(c.audio.playCalls).toBe(0);
+    expect(c.player.position).toBe(120);
+  });
+
+  it('aguarda o resume (pull inicial) antes de posicionar', async () => {
+    const c = setup();
+    let release!: (n: number) => void;
+    c.sync.resume = () => new Promise<number>((r) => (release = r));
+    c.player.loadPaused(q(['a']));
+    await loaded(c);
+    expect(c.audio.currentTime).toBe(0);
+    release(300);
+    await tick();
+    expect(c.audio.currentTime).toBe(300);
+  });
+
+  it('o timeupdate causado pelo posicionamento NÃO grava progresso (nada de record sem o usuário tocar)', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 120);
+    c.player.loadPaused(q(['a']));
+    c.audio.emit('timeupdate'); // antes da retomada
+    await loaded(c);
+    c.audio.emit('timeupdate'); // o navegador avisa do seek de restauração
+    c.audio.emit('timeupdate');
+    expect(c.sync.records).toEqual([]);
+  });
+
+  it('restaurado em 0 (sem progresso) também não grava', async () => {
+    const c = setup();
+    c.player.loadPaused(q(['a']));
+    await loaded(c);
+    c.audio.emit('timeupdate');
+    expect(c.sync.records).toEqual([]);
+  });
+
+  it('depois que o usuário toca (toggle), volta a gravar a posição', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 120);
+    c.player.loadPaused(q(['a']));
+    await loaded(c);
+    c.player.toggle();
+    expect(c.audio.playCalls).toBe(1);
+    c.audio.emit('timeupdate');
+    expect(c.sync.records).toEqual([['a', 120]]);
+  });
+
+  it('busca feita pelo usuário com o áudio pausado volta a gravar', async () => {
+    const c = setup();
+    c.player.loadPaused(q(['a']));
+    await loaded(c);
+    c.player.seekTo(50);
+    c.audio.emit('timeupdate');
+    expect(c.sync.records).toEqual([['a', 50]]);
+  });
+
+  it('um pull de outro aparelho move o áudio restaurado (pausado) e continua sem gravar', async () => {
+    const c = setup();
+    c.sync.resumeAt.set('a', 100);
+    c.player.loadPaused(q(['a']));
+    await loaded(c);
+    c.sync.pulled([{ episodeId: 'a', positionSeconds: 400 }]);
+    expect(c.audio.currentTime).toBe(400);
+    c.audio.emit('timeupdate');
+    expect(c.sync.records).toEqual([]);
+  });
+
+  it('um play(queue) depois de loadPaused grava normalmente', async () => {
+    const c = setup();
+    c.player.loadPaused(q(['a']));
+    await loaded(c);
+    c.player.play(q(['b']));
+    await loaded(c);
+    c.audio.emit('timeupdate');
+    expect(c.sync.records).toEqual([['b', 0]]);
+  });
+});

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { me } from '../api';
 import { startDownloadsSync } from '../offline/downloadsStore';
-import { usePlayerState } from '../player/playerStore';
+import { forgetPlayedOnSignOut, restoreLastPlayed, usePlayerState } from '../player/playerStore';
 import { startProgressSync } from '../sync/instance';
 import { cacheUsername, cachedUsername, clearCachedUsername, resolveSession, type SessionState } from '../session';
 import { BottomNav } from './BottomNav';
@@ -29,7 +29,10 @@ export function Layout() {
       (error: unknown) => resolveSession({ ok: false, error }),
     ).then((next) => {
       if (next.kind === 'authenticated') cacheUsername(next.username);
-      if (next.kind === 'login') clearCachedUsername();
+      if (next.kind === 'login') {
+        clearCachedUsername();
+        forgetPlayedOnSignOut();
+      }
       setSession(next);
     });
   }, []);
@@ -44,12 +47,16 @@ export function Layout() {
       startProgressSync();
       // confere os downloads com o servidor (remove os apagados, marca versão nova/arquivo sumido)
       startDownloadsSync();
+      // reabre no último episódio (pausado); a posição espera o pull que startProgressSync acabou de iniciar
+      void restoreLastPlayed();
     }
   }, [session?.kind]);
 
   // Offline com cookie válido: ao voltar a rede, confirma a sessão de novo.
   useEffect(() => {
     if (session?.kind !== 'offline') return;
+    // sem servidor: reabre no último episódio se ele estiver baixado (usa o índice offline)
+    void restoreLastPlayed();
     window.addEventListener('online', check);
     return () => window.removeEventListener('online', check);
   }, [session?.kind, check]);

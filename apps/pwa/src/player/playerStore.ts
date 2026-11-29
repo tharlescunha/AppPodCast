@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { EpisodeDTO } from '@appodcast/shared';
-import { listTopics } from '../api';
-import { downloadsStore } from '../offline/downloadsStore';
+import { listEpisodes, listTopics } from '../api';
+import { downloadsEngine, downloadsStore } from '../offline/downloadsStore';
 import { progressSync } from '../sync/instance';
+import { clearLastEpisode, readLastEpisode, restoreLastEpisode, writeLastEpisode } from './lastEpisode';
 import { setupMediaSession, type MediaSessionHandle } from './media-session';
 import { Player, type PlaybackState, type TickState } from './player';
 import { PlayQueue } from './queue';
@@ -79,6 +80,8 @@ function recomputeContract(): void {
   const list = player.queueItems;
   if (contract.current === current && sameList(contract.list, list)) return;
   contract = { current, list };
+  // lembra o último episódio e a lista de onde veio (reabrir o app já nele, pausado)
+  if (current) writeLastEpisode({ episodeId: current.id, listIds: list.map((e) => e.id) });
   contractListeners.forEach((l) => l());
 }
 
@@ -127,6 +130,43 @@ export function playEpisode(ep: EpisodeDTO, list: EpisodeDTO[]): void {
   p.play(PlayQueue.from(ep, list, p.currentRepeat));
   recomputeContract();
   ensureTopicName(ep);
+}
+
+let restoring = false;
+
+/**
+ * Reabre o app já no último episódio, PAUSADO e na posição salva (nunca toca sozinho). Chamado depois
+ * que a sessão foi confirmada e o sync iniciou: a posição vem de `progressSync.resume`, que espera
+ * o pull inicial. Não faz nada se o usuário já começou outro episódio.
+ */
+export async function restoreLastPlayed(): Promise<void> {
+  if (restoring || player?.episode) return;
+  restoring = true;
+  try {
+    await restoreLastEpisode({
+      read: () => readLastEpisode(),
+      clear: () => clearLastEpisode(),
+      fetchPublished: () => listEpisodes({}),
+      offlineEpisodes: async () => (await downloadsEngine().list()).map((r) => r.episode),
+      canRestore: () => !player?.episode,
+      loadPaused: (current, list) => {
+        const p = engine();
+        p.loadPaused(PlayQueue.from(current, list, p.currentRepeat));
+        recomputeContract();
+        ensureTopicName(current);
+      },
+    });
+  } catch {
+    /* restaurar é melhor esforço: o app abre normalmente */
+  } finally {
+    restoring = false;
+  }
+}
+
+/** Saída (logout ou sessão expirada): para o áudio e esquece o último episódio. */
+export function forgetPlayedOnSignOut(): void {
+  player?.stop();
+  clearLastEpisode();
 }
 
 // ------------------------------------------------------------------ controles para a UI

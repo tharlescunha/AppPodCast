@@ -99,3 +99,52 @@ describe('N1: PUT rejeitado pelo servidor move o player pausado', () => {
     expect(audio.currentTime).toBe(310);
   });
 });
+
+describe('reabrir no último episódio (loadPaused) com ProgressSync real', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const settle = async () => {
+    for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  it('posiciona na posição mais nova do servidor, fica pausado e não envia nenhuma posição até tocar', async () => {
+    const server = createFakeServer(() => Date.now());
+    const mk = () => new ProgressSync(new ProgressStore({ dbName: `ps-db-${++n}` }), server.api, () => Date.now());
+    const a = mk();
+    const b = mk();
+    // A tinha 300 localmente; B avançou para 900 depois
+    a.record('e1', 300);
+    await a.flush();
+    vi.advanceTimersByTime(60_000);
+    b.record('e1', 900);
+    await b.flush();
+    server.puts.length = 0;
+
+    const audio = new Audio2();
+    const player = new Player({ audio, sync: a, storage: null, env: {}, urlFor: () => '/x' });
+    void a.sync(); // início da sessão: sync/pull em andamento
+    player.loadPaused(new PlayQueue([ep], 'e1', 'off'));
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    await settle();
+    expect(audio.currentTime).toBe(900);
+    audio.dispatchEvent(new Event('timeupdate')); // o seek de restauração
+    audio.dispatchEvent(new Event('timeupdate'));
+    vi.advanceTimersByTime(60_000);
+    await a.flush();
+    await settle();
+    expect(audio.paused).toBe(true);
+    expect(server.puts).toEqual([]);
+    expect(server.rows.get('e1')!.positionSeconds).toBe(900);
+
+    // o usuário toca: agora grava normalmente
+    player.toggle();
+    audio.currentTime = 905;
+    audio.dispatchEvent(new Event('timeupdate'));
+    await a.flush();
+    expect(server.rows.get('e1')!.positionSeconds).toBe(905);
+  });
+});

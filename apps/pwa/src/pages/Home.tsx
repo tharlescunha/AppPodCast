@@ -8,6 +8,7 @@ import { CardsSkeleton, EmptyState, ErrorState, RowsSkeleton } from '../componen
 import { TopicCard } from '../components/TopicCard';
 import { useLoad } from '../hooks';
 import { progressPercent } from '../format';
+import { noTopicCard, showNoTopic } from '../noTopic';
 import { playEpisode } from '../player/playerStore';
 
 function greeting(d = new Date()): string {
@@ -47,7 +48,9 @@ export function Home() {
   const topicNames = new Map((data?.topics ?? []).map((t) => [t.id, t.name]));
   // tema sem episódios publicados não tem o que ouvir: não aparece na grade
   const topics = (data?.topics ?? []).filter((t) => t.episodeCount > 0);
-  const empty = data && !data.continueListening.length && !data.newest.length && !topics.length;
+  const orphans = data?.noTopicCount ?? 0;
+  const empty =
+    data && !data.continueListening.length && !data.newest.length && !topics.length && !showNoTopic(orphans);
 
   return (
     <div className="page">
@@ -95,13 +98,14 @@ export function Home() {
                 </ul>
               </section>
             )}
-            {topics.length > 0 && (
+            {(topics.length > 0 || showNoTopic(orphans)) && (
               <section aria-labelledby="h-topics">
                 <h2 className="section-title" id="h-topics">Temas</h2>
                 <div className="topic-grid">
                   {topics.map((t) => (
                     <TopicCard key={t.id} topic={t} />
                   ))}
+                  {showNoTopic(orphans) && <TopicCard topic={noTopicCard(orphans)} />}
                 </div>
               </section>
             )}

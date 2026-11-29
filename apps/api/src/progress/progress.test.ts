@@ -179,6 +179,17 @@ describe('progresso e home', () => {
       expect(body.topics[0]).toMatchObject({ id: topic!.id, episodeCount: 1 });
     });
 
+    it('noTopicCount conta só publicados sem tema', async () => {
+      const [topic] = await t.app.db.insert(topics).values({ name: 'T' }).returning();
+      expect((await get('/api/home')).json<{ noTopicCount: number }>().noTopicCount).toBe(0);
+      await insertEpisode(t.app.db, { title: 'com tema', topicId: topic!.id });
+      await insertEpisode(t.app.db, { title: 'rascunho solto', state: 'draft' });
+      expect((await get('/api/home')).json<{ noTopicCount: number }>().noTopicCount).toBe(0);
+      await insertEpisode(t.app.db, { title: 'solto 1' });
+      await insertEpisode(t.app.db, { title: 'solto 2' });
+      expect((await get('/api/home')).json<{ noTopicCount: number }>().noTopicCount).toBe(2);
+    });
+
     it('limita a 10 itens por lista', async () => {
       for (let i = 0; i < 12; i++) await insertEpisode(t.app.db, { title: `E${i}`, durationSeconds: 100 });
       const body = (await get('/api/home')).json<{ newest: EpisodeDTO[] }>();

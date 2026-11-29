@@ -126,6 +126,12 @@ export class Player {
   /** A posição só é gravada depois de aplicar a retomada (senão um 0 inicial apagaria o progresso). */
   private resumeReady = false;
   private userSeeked = false;
+  /**
+   * Episódio restaurado (loadPaused): nada é gravado até o usuário tocar ou buscar. O seek da
+   * restauração dispara timeupdate, e gravar essa posição (com carimbo novo) poderia sobrescrever
+   * o progresso mais novo de outro aparelho.
+   */
+  private holdRecord = false;
   private pendingSeek: number | null = null;
   private resumePromise: Promise<number> = Promise.resolve(0);
   /** Incrementa a cada pedido/cancelamento de "tocar depois do pull em andamento". */
@@ -278,6 +284,20 @@ export class Player {
     this.load(ep, true);
   }
 
+  /**
+   * Carrega o episódio atual da fila PAUSADO (reabrir o app no último episódio): nunca chama
+   * `audio.play()`. A posição vem de `sync.resume` (espera o pull inicial, com limite) e é aplicada
+   * no loadedmetadata; `record` só volta depois que o usuário tocar ou buscar.
+   */
+  loadPaused(queue: PlayQueue): void {
+    queue.setRepeat(this.repeat);
+    const ep = queue.current();
+    if (!ep) return;
+    this.queue = queue;
+    this.load(ep, false);
+    this.holdRecord = true;
+  }
+
   /** Troca a lista (ex.: a lista completa do tema chega depois do play) sem mexer no que está tocando. */
   replaceQueueItems(items: EpisodeDTO[]): void {
     this.queue?.replaceItems(items);
@@ -386,6 +406,7 @@ export class Player {
     let t = Math.max(0, seconds);
     if (Number.isFinite(d)) t = Math.min(t, d);
     this.userSeeked = true;
+    this.holdRecord = false;
     this.pos = t;
     if (!this.metaLoaded) {
       this.pendingSeek = t; // o navegador ainda não sabe buscar: aplica no loadedmetadata
@@ -509,6 +530,7 @@ export class Player {
     this.metaLoaded = false;
     this.resumeReady = false;
     this.userSeeked = false;
+    this.holdRecord = false;
     this.pendingSeek = null;
     this.error = null;
     this.needsGesture = false;
@@ -524,6 +546,7 @@ export class Player {
 
   private startPlay(): void {
     this.needsGesture = false;
+    this.holdRecord = false;
     try {
       const p = this.audio.play();
       if (p && typeof p.catch === 'function') p.catch((e: unknown) => this.onPlayFailure(e));
@@ -620,7 +643,7 @@ export class Player {
     const t = this.audio.currentTime;
     if (Number.isFinite(t)) {
       this.pos = t;
-      if (this.resumeReady && this.ep) this.sync.record(this.ep.id, t);
+      if (this.resumeReady && !this.holdRecord && this.ep) this.sync.record(this.ep.id, t);
     }
     this.sleepTimer.tick();
     this.publishTick();

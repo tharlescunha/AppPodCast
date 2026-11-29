@@ -1,5 +1,6 @@
 import { useParams } from 'react-router-dom';
 import { listEpisodes, listTopics } from '../api';
+import { NO_TOPIC_DESCRIPTION, NO_TOPIC_NAME, NO_TOPIC_SLUG, apiTopicParam } from '../noTopic';
 import { CoverImage } from '../components/CoverImage';
 import { EpisodeRow } from '../components/EpisodeRow';
 import { DownloadIcon, PlayIcon } from '../components/Icons';
@@ -14,12 +15,15 @@ export function Topic() {
   const { id = '' } = useParams();
   const topics = useLoad(listTopics, []);
   // a API devolve os episódios do tema já na ordem do tema (order)
-  const eps = useLoad(() => listEpisodes({ topicId: id }), [id]);
+  const eps = useLoad(() => listEpisodes({ topicId: apiTopicParam(id) }), [id]);
+  const noTopic = id === NO_TOPIC_SLUG;
 
   const dl = useDownloads();
-  const topic = topics.data?.find((t) => t.id === id);
+  const topic = noTopic
+    ? { name: NO_TOPIC_NAME, description: NO_TOPIC_DESCRIPTION, coverUrl: null }
+    : topics.data?.find((t) => t.id === id);
   const items = eps.data;
-  const notFound = topics.data && !topic;
+  const notFound = !noTopic && topics.data && !topic;
   const total = items?.reduce((s, e) => s + (e.durationSeconds ?? 0), 0) ?? 0;
 
   // "Baixar tema inteiro": só o que ainda não está baixado (na versão atual) entra na fila
@@ -46,7 +50,7 @@ export function Topic() {
       <TopBar />
       {notFound ? (
         <EmptyState title="Tema não encontrado">Ele pode ter sido removido.</EmptyState>
-      ) : topics.error && !topics.data ? (
+      ) : !noTopic && topics.error && !topics.data ? (
         <ErrorState error={topics.error} onRetry={topics.reload} />
       ) : (
         <>

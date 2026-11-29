@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { episodes, progress } from '../db/schema.js';
 import { queryEpisodeDtos, statusCondition } from '../episodes/queries.js';
@@ -12,7 +12,7 @@ export async function homeRoutes(app: FastifyInstance): Promise<void> {
   // Só episódios publicados aparecem aqui (rascunhos/processando/erro nunca).
   app.get('/api/home', { preHandler: app.requireAuth }, async () => {
     const published = eq(episodes.state, 'published');
-    const [continueListening, newest, topics] = await Promise.all([
+    const [continueListening, newest, topics, noTopic] = await Promise.all([
       queryEpisodeDtos(db, {
         where: and(published, statusCondition('inprogress')),
         orderBy: [desc(progress.lastPlayedAt)],
@@ -24,7 +24,9 @@ export async function homeRoutes(app: FastifyInstance): Promise<void> {
         limit: HOME_LIMIT,
       }),
       listTopicDtos(db, false),
+      db.select({ n: count() }).from(episodes).where(and(published, isNull(episodes.topicId))),
     ]);
-    return { continueListening, newest, topics };
+    // episódios publicados sem tema: o PWA mostra "Sem tema" só quando existem
+    return { continueListening, newest, topics, noTopicCount: noTopic[0]?.n ?? 0 };
   });
 }

@@ -73,6 +73,8 @@ export interface HomeData {
   continueListening: EpisodeDTO[];
   newest: EpisodeDTO[];
   topics: TopicDTO[];
+  /** episódios publicados sem tema (o card/filtro "Sem tema" só aparece se > 0) */
+  noTopicCount?: number;
 }
 export const home = () => request<HomeData>('/api/home');
 

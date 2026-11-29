@@ -1,11 +1,12 @@
 import type { ListenStatus } from '@appodcast/shared';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { listEpisodes, listTopics } from '../api';
+import { home, listEpisodes } from '../api';
 import { EpisodeRow } from '../components/EpisodeRow';
 import { SearchIcon } from '../components/Icons';
 import { EmptyState, ErrorState, RowsSkeleton } from '../components/States';
 import { useDebounced, useLoad } from '../hooks';
+import { NO_TOPIC_NAME, NO_TOPIC_SLUG, parseTopicFilter, showNoTopic } from '../noTopic';
 import { playEpisode } from '../player/playerStore';
 
 const FILTERS: { value: ListenStatus | ''; label: string }[] = [
@@ -22,17 +23,27 @@ function parseStatus(v: string | null): ListenStatus | undefined {
 export function Library() {
   const [params, setParams] = useSearchParams();
   const status = parseStatus(params.get('status'));
+  const topicFilter = parseTopicFilter(params.get('tema'));
   const [text, setText] = useState('');
   const q = useDebounced(text.trim(), 300);
 
   // useLoad descarta respostas antigas (guarda de sequência): digitar rápido ou trocar de
   // filtro nunca deixa uma resposta lenta sobrescrever a mais recente.
-  const list = useLoad(() => listEpisodes({ status, q }), [status, q]);
-  const topics = useLoad(listTopics, []);
-  const topicNames = new Map((topics.data ?? []).map((t) => [t.id, t.name]));
+  const list = useLoad(() => listEpisodes({ status, q, topicId: topicFilter }), [status, q, topicFilter]);
+  // nomes dos temas e quantos episódios estão sem tema (a opção "Sem tema" só existe se > 0)
+  const meta = useLoad(home, []);
+  const topicNames = new Map((meta.data?.topics ?? []).map((t) => [t.id, t.name]));
+  const noTopicOption = showNoTopic(meta.data?.noTopicCount) || topicFilter === 'none';
 
   const items = list.data;
-  const searching = q !== '' || status !== undefined;
+  const searching = q !== '' || status !== undefined || topicFilter !== undefined;
+
+  function setFilter(next: { status?: ListenStatus; tema?: boolean }) {
+    const p: Record<string, string> = {};
+    if (next.status) p.status = next.status;
+    if (next.tema) p.tema = NO_TOPIC_SLUG;
+    setParams(p, { replace: true });
+  }
 
   return (
     <div className="page">
@@ -64,13 +75,26 @@ export function Library() {
               type="button"
               className={active ? 'chip active' : 'chip'}
               aria-pressed={active}
-              onClick={() => setParams(f.value ? { status: f.value } : {}, { replace: true })}
+              onClick={() => setFilter({ status: f.value || undefined, tema: topicFilter === 'none' })}
             >
               {f.label}
             </button>
           );
         })}
       </div>
+
+      {noTopicOption && (
+        <div className="chips" role="group" aria-label="Filtrar por tema">
+          <button
+            type="button"
+            className={topicFilter === 'none' ? 'chip active' : 'chip'}
+            aria-pressed={topicFilter === 'none'}
+            onClick={() => setFilter({ status, tema: topicFilter !== 'none' })}
+          >
+            {NO_TOPIC_NAME}
+          </button>
+        </div>
+      )}
 
       {list.error && !items ? (
         <ErrorState error={list.error} onRetry={list.reload} />
