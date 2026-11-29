@@ -87,6 +87,10 @@ export interface TickState {
 const MSG_OFFLINE = 'Sem conexão: não foi possível carregar o áudio.';
 const MSG_FAILED = 'Não foi possível reproduzir este episódio.';
 const MSG_GONE = 'Este episódio não está mais disponível.';
+const MSG_BUSY = 'Episódio em atualização; tente de novo em instantes.';
+const MSG_SERVER_ERROR = 'Este episódio está com erro no servidor; tente de novo mais tarde.';
+/** Tempo máximo da conferência do estado do episódio depois de um 404 do áudio. */
+const CONFIRM_TIMEOUT_MS = 8000;
 
 function finitePositive(n: number): boolean {
   return Number.isFinite(n) && n > 0;
@@ -714,8 +718,47 @@ export class Player {
       abort.abort();
     }
     if (token !== this.token) return;
-    if (status === 404) this.episodeGone(ep);
+    // 404 sozinho não prova que o episódio foi apagado (durante a troca de áudio ele some por instantes):
+    // confirma o estado real antes de tirar da fila e apagar o download
+    if (status === 404) void this.confirmGone(ep, token);
+    else if (status === 409) this.setError(MSG_BUSY); // episode_busy: em conversão/troca, volta sozinho
     else if (status === 401) this.onUnauthorized();
+    else this.setError(status === null ? MSG_OFFLINE : MSG_FAILED);
+  }
+
+  /**
+   * O áudio respondeu 404: confere `GET /api/episodes/:id`. Só é "apagado" com 404 ou rascunho; em
+   * conversão/enviando/erro ou com qualquer falha da conferência nada é removido nem pulado (erro
+   * com "Tentar de novo").
+   */
+  private async confirmGone(ep: EpisodeDTO, token: number): Promise<void> {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), CONFIRM_TIMEOUT_MS);
+    let status: number | null = null;
+    let state = '';
+    try {
+      const res = await this.fetchFn(`/api/episodes/${encodeURIComponent(ep.id)}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        signal: abort.signal,
+      });
+      status = res.status;
+      if (res.status === 200) {
+        try {
+          state = String(((await res.json()) as { state?: unknown }).state ?? '');
+        } catch {
+          state = '';
+        }
+      } else void Promise.resolve(res.body?.cancel()).catch(() => undefined);
+    } catch {
+      status = null;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (token !== this.token) return;
+    if (status === 404 || (status === 200 && state === 'draft')) this.episodeGone(ep);
+    else if (status === 401) this.onUnauthorized();
+    else if (status === 200) this.setError(state === 'error' ? MSG_SERVER_ERROR : MSG_BUSY);
     else this.setError(status === null ? MSG_OFFLINE : MSG_FAILED);
   }
 

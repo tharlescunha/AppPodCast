@@ -129,6 +129,8 @@ function setup(
     onEpisodeGone?: (ep: EpisodeDTO) => void;
     /** espiona o cancelamento do corpo da resposta da sonda */
     bodyCancel?: ReturnType<typeof vi.fn>;
+    /** resposta de GET /api/episodes/:id (a conferência depois de um 404); padrão: igual à da sonda */
+    episodeReply?: { status: number; state?: string } | 'offline';
   } = {},
 ): Ctx {
   const audio = new FakeAudio();
@@ -136,7 +138,16 @@ function setup(
   const win = new FakeTarget();
   const doc = new FakeTarget();
   const storage = over.storage ?? memoryStorage();
-  const fetchFn = vi.fn(async () => {
+  const fetchFn = vi.fn(async (input?: RequestInfo | URL) => {
+    if (String(input).startsWith('/api/episodes/') && over.episodeReply !== undefined) {
+      if (over.episodeReply === 'offline') throw new TypeError('Failed to fetch');
+      const r = over.episodeReply;
+      return {
+        status: r.status,
+        body: null,
+        json: async () => ({ state: r.state }),
+      } as unknown as Response;
+    }
     if (over.fetchStatus === 'offline') throw new TypeError('Failed to fetch');
     return {
       status: over.fetchStatus ?? 200,
@@ -549,7 +560,9 @@ describe('Player: erros', () => {
     c.audio.error = { code: 4 };
     c.audio.emit('error');
     await tick();
-    expect(c.fetchFn).toHaveBeenCalledTimes(1);
+    // sonda do áudio + conferência do estado do episódio
+    expect(c.fetchFn).toHaveBeenCalledTimes(2);
+    expect(String(c.fetchFn.mock.calls[1]![0])).toBe('/api/episodes/a');
     const [url, init] = c.fetchFn.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('/a/a');
     expect(init.method === 'HEAD' || (init.headers as Record<string, string>)?.Range === 'bytes=0-0').toBe(true);
@@ -627,11 +640,102 @@ describe('Player: erros', () => {
       c.audio.error = { code: 4 };
       c.audio.emit('error');
       await tick();
-      expect(cancel, String(status)).toHaveBeenCalledTimes(1);
+      // 404: a sonda e a conferência do episódio cancelam o corpo (uma vez cada)
+      expect(cancel, String(status)).toHaveBeenCalledTimes(status === 404 ? 2 : 1);
       const init = c.fetchFn.mock.calls[0]![1] as unknown as RequestInit;
       expect(init.signal).toBeInstanceOf(AbortSignal);
       expect(init.signal?.aborted).toBe(true);
     }
+  });
+
+  describe('404 do áudio durante a troca de áudio (episódio em conversão)', () => {
+    async function fail(c: Ctx) {
+      c.player.play(q(['a', 'b']));
+      await loaded(c);
+      c.audio.error = { code: 4 };
+      c.audio.emit('error');
+      await tick();
+      await tick();
+    }
+
+    it('404 + GET diz processing/uploading/error: nada é removido nem pulado; erro em português', async () => {
+      for (const state of ['processing', 'uploading', 'error']) {
+        const gone = vi.fn();
+        const c = setup({ fetchStatus: 404, episodeReply: { status: 200, state }, onEpisodeGone: gone });
+        const queue = q(['a', 'b']);
+        c.player.play(queue);
+        await loaded(c);
+        c.audio.error = { code: 4 };
+        c.audio.emit('error');
+        await tick();
+        await tick();
+        expect(gone, state).not.toHaveBeenCalled();
+        expect(queue.items().map((e) => e.id), state).toEqual(['a', 'b']);
+        expect(c.player.getState().episode?.id).toBe('a');
+        expect(c.player.getState().error, state).toMatch(state === 'error' ? /erro no servidor/ : /em atualização; tente de novo/);
+        // "Tentar de novo" recarrega o mesmo episódio
+        const plays = c.audio.playCalls;
+        c.player.retry();
+        expect(c.player.getState().error).toBeNull();
+        expect(c.audio.playCalls).toBe(plays + 1);
+      }
+    });
+
+    it('404 + GET 404: apagado de verdade (remove o download e pula); GET rascunho: idem', async () => {
+      for (const reply of [{ status: 404 }, { status: 200, state: 'draft' }]) {
+        const gone = vi.fn();
+        const c = setup({ fetchStatus: 404, episodeReply: reply, onEpisodeGone: gone });
+        await fail(c);
+        expect(gone).toHaveBeenCalledTimes(1);
+        expect(c.player.getState().episode?.id).toBe('b');
+      }
+    });
+
+    it('404 + GET com erro de rede/500/timeout: mantém tudo e mostra erro', async () => {
+      for (const reply of ['offline', { status: 500 }] as const) {
+        const gone = vi.fn();
+        const c = setup({ fetchStatus: 404, episodeReply: reply, onEpisodeGone: gone });
+        await fail(c);
+        expect(gone).not.toHaveBeenCalled();
+        expect(c.player.getState().episode?.id).toBe('a');
+        expect(c.player.getState().error).toBeTruthy();
+      }
+    });
+
+    it('404 + GET 401: tratamento de sessão, sem remover nada', async () => {
+      const gone = vi.fn();
+      const c = setup({ fetchStatus: 404, episodeReply: { status: 401 }, onEpisodeGone: gone });
+      await fail(c);
+      expect(c.unauthorized).toHaveBeenCalledTimes(1);
+      expect(gone).not.toHaveBeenCalled();
+    });
+
+    it('todos apagados de verdade: o laço termina (fila vazia, mensagem final, sem repetir)', async () => {
+      const gone = vi.fn();
+      const c = setup({ fetchStatus: 404, episodeReply: { status: 404 }, onEpisodeGone: gone });
+      const queue = q(['a', 'b', 'c']);
+      c.player.play(queue);
+      await loaded(c);
+      for (let i = 0; i < 3; i++) {
+        c.audio.error = { code: 4 };
+        c.audio.emit('error');
+        await tick();
+        await tick();
+      }
+      expect(gone).toHaveBeenCalledTimes(3);
+      expect(queue.items()).toEqual([]);
+      expect(c.player.getState().error).toMatch(/não está mais disponível/);
+    });
+
+    it('409 episode_busy na sonda: erro de atualização, sem GET, sem remover', async () => {
+      const gone = vi.fn();
+      const c = setup({ fetchStatus: 409, onEpisodeGone: gone });
+      await fail(c);
+      expect(gone).not.toHaveBeenCalled();
+      expect(c.fetchFn).toHaveBeenCalledTimes(1);
+      expect(c.player.getState().episode?.id).toBe('a');
+      expect(c.player.getState().error).toMatch(/em atualização/);
+    });
   });
 
   it('401 do áudio: aciona o tratamento de sessão expirada', async () => {
