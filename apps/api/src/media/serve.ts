@@ -61,7 +61,12 @@ export interface ServeFileOptions {
   etag: string;
   contentType: string;
   /** Resposta 404 do chamador (arquivo ausente/fora da raiz): cada rota mantém o seu formato. */
-  notFound: () => FastifyReply;
+  notFound: () => FastifyReply | Promise<FastifyReply>;
+  /**
+   * Chamado quando o open falha com ENOENT (o arquivo pode ter sido trocado entre a leitura do banco
+   * e o open): devolve o alvo atual (releitura da linha) para UMA nova tentativa, ou null para desistir.
+   */
+  onMissing?: () => Promise<Pick<ServeFileOptions, 'relPath' | 'etag' | 'contentType'> | null>;
 }
 
 /**
@@ -79,18 +84,24 @@ export async function serveFile(
   reply: FastifyReply,
   o: ServeFileOptions,
 ): Promise<FastifyReply> {
-  const file = resolveInsideMedia(o.mediaDir, o.relPath);
-  if (!file) return o.notFound();
-
-  // abre o arquivo UMA vez: tamanho, Content-Range e bytes saem do mesmo descritor, então uma troca
-  // por rename no meio da requisição nunca mistura o Content-Length de um arquivo com o corpo de outro
-  let fh: FileHandle;
-  let size: number;
-  try {
-    fh = await open(file, 'r');
-  } catch {
-    return o.notFound();
+  let target = { relPath: o.relPath, etag: o.etag, contentType: o.contentType };
+  let fh: FileHandle | null = null;
+  for (let attempt = 0; ; attempt++) {
+    const file = resolveInsideMedia(o.mediaDir, target.relPath);
+    if (!file) return o.notFound();
+    try {
+      fh = await open(file, 'r');
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || !o.onMissing || attempt >= 2) return o.notFound();
+      const next = await o.onMissing();
+      if (!next) return o.notFound();
+      target = next;
+    }
   }
+  // um único descritor: tamanho, Content-Range e bytes saem do mesmo arquivo, então uma troca por
+  // rename no meio da requisição nunca mistura o Content-Length de um arquivo com o corpo de outro
+  let size: number;
   try {
     const st = await fh.stat();
     if (!st.isFile()) {
@@ -102,17 +113,18 @@ export async function serveFile(
     await fh.close().catch(() => undefined);
     return o.notFound();
   }
+  const handle = fh;
   const done = <T>(r: T): T => {
-    void fh.close().catch(() => undefined);
+    void handle.close().catch(() => undefined);
     return r;
   };
 
-  const etag = o.etag;
+  const etag = target.etag;
   reply
     .header('Accept-Ranges', 'bytes')
     .header('ETag', etag)
     .header('Cache-Control', 'private, max-age=0, must-revalidate')
-    .header('Content-Type', o.contentType);
+    .header('Content-Type', target.contentType);
 
   if (etagMatches(req.headers['if-none-match'], etag)) return done(reply.code(304).send());
 
@@ -140,7 +152,7 @@ export async function serveFile(
   // HEAD / arquivo vazio: um stream vazio preserva o Content-Length (send() sem corpo o zera)
   if (req.method === 'HEAD' || length === 0) return done(reply.send(Readable.from([])));
 
-  const stream = fh.createReadStream({ start, end, autoClose: true });
+  const stream = handle.createReadStream({ start, end, autoClose: true });
   // erro de leitura (arquivo sumiu no meio) ou cliente que desistiu: sem exceção solta
   stream.on('error', () => stream.destroy());
   reply.raw.once('close', () => stream.destroy());

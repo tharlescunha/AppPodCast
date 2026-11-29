@@ -173,24 +173,63 @@ describe("GET /api/episodes/:id/audio", () => {
     expect(res.statusCode).toBe(206);
   });
 
-  it("404 para id inexistente, não-uuid, uploading/processing e arquivo ausente", async () => {
+  it("404 para id inexistente, não-uuid e arquivo ausente", async () => {
     expect((await get(`/api/episodes/${randomUUID()}/audio`)).statusCode).toBe(
       404,
     );
     const bad = await get("/api/episodes/nao-e-uuid/audio");
     expect(bad.statusCode).toBe(404);
     expect(bad.json()).toEqual({ error: "not_found" });
-    for (const state of ["uploading", "processing"] as const) {
-      const e = await makeEpisode({ state });
-      const res = await get(`/api/episodes/${e.id}/audio`);
-      expect(res.statusCode).toBe(404);
-      expect(res.json()).toEqual({ error: "not_found" });
-    }
     const noFile = await makeEpisode();
     await rm(join(t.app.config.mediaDir, noFile.audioPath!));
     const res = await get(`/api/episodes/${noFile.id}/audio`);
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({ error: "not_found" });
+  });
+
+  // Mudança deliberada: antes uploading/processing davam 404, que o app do celular lê como "apagado"
+  // (remove o download offline). Agora o episódio existe e volta sozinho: 409 episode_busy + Retry-After.
+  it("uploading/processing -> 409 episode_busy com Retry-After (nunca 404); HEAD também", async () => {
+    for (const state of ["uploading", "processing"] as const) {
+      const e = await makeEpisode({ state });
+      for (const method of ["GET", "HEAD"] as const) {
+        const res = await get(`/api/episodes/${e.id}/audio`, {}, method);
+        expect(res.statusCode).toBe(409);
+        expect(res.headers["retry-after"]).toBe("30");
+        if (method === "GET") expect(res.json().error).toBe("episode_busy");
+      }
+    }
+  });
+
+  it("arquivo ausente com a linha em conversão -> 409; rascunho sem arquivo continua 404", async () => {
+    const proc = await makeEpisode({ state: "processing" });
+    await rm(join(t.app.config.mediaDir, proc.audioPath!));
+    expect((await get(`/api/episodes/${proc.id}/audio`)).statusCode).toBe(409);
+    const draft = await makeEpisode({ state: "draft" });
+    await rm(join(t.app.config.mediaDir, draft.audioPath!));
+    expect((await get(`/api/episodes/${draft.id}/audio`)).statusCode).toBe(404);
+  });
+
+  it("ENOENT na primeira abertura e a linha já aponta para o arquivo novo: relê e serve (janela da troca)", async () => {
+    const e = await makeEpisode();
+    const oldPath = join(t.app.config.mediaDir, e.audioPath!);
+    const newRel = `audio/${e.id}.m4a`;
+    const NEW = Buffer.from("bytes-do-arquivo-novo");
+    await writeFile(join(t.app.config.mediaDir, newRel), NEW);
+    // o arquivo antigo some e a linha troca de caminho logo depois da primeira leitura
+    await rm(oldPath);
+    setTimeout(() => {
+      void db()
+        .update(episodes)
+        .set({ audioPath: newRel, mime: "audio/mp4", audioVersion: "novaversao12" })
+        .where(eq(episodes.id, e.id))
+        .then(() => undefined);
+    }, 10);
+    const res = await get(`/api/episodes/${e.id}/audio`);
+    expect(res.statusCode).toBe(200);
+    expect(res.rawPayload).toEqual(NEW);
+    expect(res.headers.etag).toBe('"novaversao12"');
+    expect(res.headers["content-type"]).toBe("audio/mp4");
   });
 
   it("404 sem audioPath", async () => {

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -538,6 +538,15 @@ describe('troca de áudio: falhas e quedas', () => {
     expect(await exists(join(audioDir(), `${ghost}.mp3.old`))).toBe(false);
     expect(await exists(join(audioDir(), `${id}.mp3.old`))).toBe(true);
     expect(await readFile(join(audioDir(), `${id}.mp3`))).toEqual(Buffer.from('quarto conteudo'));
+  });
+
+  it('backup do caminho do banco com o arquivo vivo ausente é restaurado mesmo sem hash que bata', async () => {
+    const { id } = await makeEpisode({ publish: true });
+    await t.app.db.update(episodes).set({ audioVersion: '1' }).where(eq(episodes.id, id)); // sem hash de conteúdo
+    await rename(join(audioDir(), `${id}.mp3`), join(audioDir(), `${id}.mp3.aabbccddeeff.old`));
+    await repairInterruptedReplacements(t.app.db, mediaDir());
+    expect(await readFile(join(audioDir(), `${id}.mp3`))).toEqual(mp3a);
+    expect(await filesOf(id)).toEqual([`${id}.mp3`]);
   });
 
   it('leitor com o arquivo aberto durante a troca continua lendo o conteúdo antigo inteiro', async () => {

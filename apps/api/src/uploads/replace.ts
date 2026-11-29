@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, link, mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { access, copyFile, link, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
@@ -120,6 +120,7 @@ const BACKUP_NAME = new RegExp(`^(${UUID})\\.([a-z0-9]+)(?:\\.[0-9a-f]{12})?\\.o
  * Reparo na partida: sobras `audio/<id>.<ext>.<nonce>.old` de uma troca interrompida. Cada arquivo é
  * tratado isoladamente (uma entrada ruim nunca interrompe as demais).
  * - episódio sumiu, ou o caminho-base do backup não é o `audioPath` do banco: o backup é lixo, apaga;
+ * - o arquivo vivo do `audioPath` sumiu: restaura o backup sem conferir o hash;
  * - o `audioVersion` do banco é o do arquivo vivo: a troca foi confirmada, apaga o backup;
  * - é o do backup: a queda foi antes do commit, devolve o backup ao lugar (por cima do vivo);
  * - nenhum bate: mantém o backup. Devolve os nomes mantidos, para registro em log.
@@ -143,6 +144,12 @@ export async function repairInterruptedReplacements(db: Db, mediaDir: string): P
       const [ep] = await db.select().from(episodes).where(eq(episodes.id, m[1]!));
       if (!ep || ep.audioPath !== `audio/${baseName}`) {
         await rm(backup, { force: true });
+        continue;
+      }
+      // o caminho do banco não tem arquivo: o backup é o único que existe, restaura sem olhar o hash
+      // (cobre `audioVersion` sem hash de conteúdo, como '1' de episódio de texto para áudio)
+      if (!(await access(live).then(() => true, () => false))) {
+        await rename(backup, live);
         continue;
       }
       const liveSha = await sha1File(live).catch(() => null);
