@@ -1,4 +1,12 @@
-import type { EpisodeDTO, EpisodeState, FeedSettingsDTO, ListenStatus, TopicDTO } from '@appodcast/shared';
+import type {
+  EpisodeDTO,
+  EpisodeState,
+  FeedSettingsDTO,
+  ListenStatus,
+  TopicDTO,
+  TtsRequestInput,
+  TtsStatusDTO,
+} from '@appodcast/shared';
 
 export interface Stats {
   episodes: number;
@@ -155,3 +163,7 @@ export const getFeedSettings = () => request<FeedSettingsDTO>('/api/feed/setting
 export const setFeedEnabled = (enabled: boolean) =>
   request<FeedSettingsDTO>('/api/feed/settings', { method: 'PUT', json: { enabled } });
 export const regenerateFeed = () => request<FeedSettingsDTO>('/api/feed/regenerate', { method: 'POST', json: {} });
+
+export const getTtsStatus = () => request<TtsStatusDTO>('/api/tts/status');
+export const createTtsEpisode = (input: TtsRequestInput) =>
+  request<EpisodeDTO>('/api/tts', { method: 'POST', json: input });

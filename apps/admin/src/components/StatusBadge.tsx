@@ -8,6 +8,14 @@ const LABELS: Record<EpisodeState, string> = {
   error: 'Erro',
 };
 
-export function StatusBadge({ state }: { state: EpisodeState }) {
-  return <span className={`badge badge-${state}`}>{LABELS[state]}</span>;
+export function StatusBadge({
+  state,
+  generatingVoice,
+}: {
+  state: EpisodeState;
+  /** Episódio de texto para áudio ainda sintetizando a voz (antes da conversão). */
+  generatingVoice?: boolean;
+}) {
+  const label = state === 'processing' && generatingVoice ? 'Gerando voz' : LABELS[state];
+  return <span className={`badge badge-${state}`}>{label}</span>;
 }

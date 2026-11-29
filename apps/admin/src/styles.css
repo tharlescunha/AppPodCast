@@ -279,3 +279,17 @@ textarea { resize: vertical; line-height: 1.5; }
   .sidebar-foot { margin-top: 0; margin-left: auto; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* criar do texto */
+.lead { max-width: 70ch; margin: -8px 0 20px; }
+.form > .section-title { margin: 0; }
+.field-label { font-size: 13px; font-weight: 500; color: var(--muted); }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+@media (max-width: 760px) { .grid-2 { grid-template-columns: minmax(0, 1fr); } }
+.cmd { margin: 0; padding: 12px 14px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); overflow-x: auto; }
+.cmd code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; user-select: all; }
+.tts-meta { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-variant-numeric: tabular-nums; font-size: 13px; }
+.progress-indeterminate { width: 40%; animation: tts-slide 1.4s ease-in-out infinite; }
+@keyframes tts-slide { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .progress-indeterminate { animation: none; width: 100%; opacity: 0.5; } }
+.tts-form select, .tts-form input, .tts-form .btn, .tts-page .btn { min-height: 44px; }

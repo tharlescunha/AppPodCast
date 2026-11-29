@@ -268,6 +268,11 @@ export function Episodes() {
                         <CoverImage url={e.coverUrl} name={e.title} size={40} />
                         <Link to={`/episodes/${e.id}`} className="clamp-2" title={e.title}>{e.title}</Link>
                       </div>
+                      {e.state === 'processing' && e.ttsProgress && (
+                        <p className="muted small">
+                          Gerando a voz: {e.ttsProgress.done} de {e.ttsProgress.total} blocos
+                        </p>
+                      )}
                       {e.state === 'error' && (
                         <p className="error-note">{e.errorMessage ?? 'Falha na conversão.'}</p>
                       )}
@@ -275,7 +280,7 @@ export function Episodes() {
                     <td className="muted topic-cell"><span className="truncate">{e.topicId ? (topicName.get(e.topicId) ?? '—') : 'Sem tema'}</span></td>
                     <td className="num">{formatDuration(e.durationSeconds)}</td>
                     <td className="num">{e.sizeBytes ? formatBytes(e.sizeBytes) : '—'}</td>
-                    <td><StatusBadge state={e.state} /></td>
+                    <td><StatusBadge state={e.state} generatingVoice={!!e.ttsProgress} /></td>
                     <td>
                       <button
                         role="switch"
