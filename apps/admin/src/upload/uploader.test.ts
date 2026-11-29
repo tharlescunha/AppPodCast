@@ -243,6 +243,23 @@ describe('uploadFile', () => {
       expect(completeJson(keep)).toEqual({ replaceEpisodeId: 'ep-9', resetProgress: false });
     });
 
+    it('onCompleting dispara depois das partes e antes de cada complete', async () => {
+      const srv = createFakeServer({ partSize: 4, failures: { 'POST /api/uploads/:id/complete': [503] } });
+      const events: string[] = [];
+      const wrapped = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(input);
+        if (init?.method === 'PUT') events.push('put');
+        if (u.endsWith('/complete')) events.push('complete');
+        return srv.fetch(input, init);
+      }) as typeof fetch;
+      await uploadFile(fileOf('novo.mp3', 8), { fetch: wrapped, sleep: noSleep }, {
+        onProgress: noop,
+        replace: { episodeId: 'ep-9', resetProgress: false },
+        onCompleting: () => events.push('completing'),
+      });
+      expect(events).toEqual(['put', 'put', 'completing', 'complete', 'completing', 'complete']);
+    });
+
     it('sem a opção replace o complete continua igual ao de antes', async () => {
       const srv = createFakeServer({ partSize: 4 });
       await uploadFile(fileOf('novo.mp3', 4), deps(srv), { onProgress: noop });

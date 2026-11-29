@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUDIO_ACCEPT, canReplaceAudio, describeReplaceError, fileProblem } from './replaceAudio';
+import { abortedWhileCompleting, AUDIO_ACCEPT, canReplaceAudio, describeReplaceError, fileProblem } from './replaceAudio';
 import { UploadError } from './upload/uploader';
 
 describe('replaceAudio', () => {
@@ -31,6 +31,13 @@ describe('replaceAudio', () => {
       'Falha de conexão com o servidor.',
     );
     expect(describeReplaceError(new Error('boom')).text).toMatch(/Algo deu errado/);
+  });
+
+  it('cancelamento no último passo é "não confirmado", nunca "não foi alterado"', () => {
+    const f = abortedWhileCompleting();
+    expect(f.unconfirmed).toBe(true);
+    expect(f.text).toMatch(/Confira o episódio|confira o episódio/);
+    expect(f.text).not.toMatch(/não foi alterado/);
   });
 
   it('não confirmado: mantém a mensagem e marca para recarregar o episódio', () => {

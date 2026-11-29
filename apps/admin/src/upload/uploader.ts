@@ -58,6 +58,8 @@ export interface UploadHooks {
   onSession?(session: UploadSession): void;
   /** Troca o áudio de um episódio existente em vez de criar um novo (o `complete` leva estes campos). */
   replace?: { episodeId: string; resetProgress: boolean };
+  /** Chamado logo antes de cada requisição final de `complete` (a partir daí o servidor pode concluir). */
+  onCompleting?(): void;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -233,6 +235,7 @@ export async function uploadFile(file: File, deps: UploadDeps, hooks: UploadHook
       let failure: UploadError;
       let res: Response | undefined;
       try {
+        hooks.onCompleting?.();
         res = await send(`/api/uploads/${uploadId}/complete`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

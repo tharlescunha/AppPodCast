@@ -24,6 +24,14 @@ export interface ReplaceFailure {
   unconfirmed: boolean;
 }
 
+/** Cancelamento (ou queda da página) com o `complete` já em voo: o servidor pode ter trocado o áudio. */
+export function abortedWhileCompleting(): ReplaceFailure {
+  return {
+    text: 'O envio foi interrompido no último passo. Não dá para saber se o áudio foi trocado: confira o episódio (duração e tamanho) antes de tentar de novo.',
+    unconfirmed: true,
+  };
+}
+
 /** Texto em português para uma falha ao trocar o áudio. */
 export function describeReplaceError(err: unknown): ReplaceFailure {
   if (!(err instanceof UploadError)) {

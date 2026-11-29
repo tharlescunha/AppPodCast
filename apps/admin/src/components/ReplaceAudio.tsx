@@ -1,7 +1,13 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { useEffect, useRef, useState } from 'react';
 import { getEpisode } from '../api';
-import { AUDIO_ACCEPT, canReplaceAudio, describeReplaceError, fileProblem } from '../replaceAudio';
+import {
+  abortedWhileCompleting,
+  AUDIO_ACCEPT,
+  canReplaceAudio,
+  describeReplaceError,
+  fileProblem,
+} from '../replaceAudio';
 import { formatBytes } from '../format';
 import { isAbortError, uploadFile } from '../upload/uploader';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -29,6 +35,10 @@ export function ReplaceAudio({
   const [uploading, setUploading] = useState(false);
   const [pct, setPct] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  // o `complete` final está em voo: o servidor pode concluir, então já não dá para cancelar com segurança
+  const [completing, setCompleting] = useState(false);
+  const completingRef = useRef(false);
+  const [askCancel, setAskCancel] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   // sair da página no meio do envio cancela o upload (e libera o espaço no servidor)
@@ -52,6 +62,7 @@ export function ReplaceAudio({
     setReset(false);
     setPct(0);
     setError(null);
+    setAskCancel(false);
   }
 
   function choose(f: File | undefined) {
@@ -73,6 +84,9 @@ export function ReplaceAudio({
     setUploading(true);
     setError(null);
     setPct(0);
+    setAskCancel(false);
+    completingRef.current = false;
+    setCompleting(false);
     try {
       const done = await uploadFile(
         file,
@@ -80,6 +94,11 @@ export function ReplaceAudio({
         {
           signal: ctrl.signal,
           replace: { episodeId: episode.id, resetProgress: reset },
+          onCompleting: () => {
+            completingRef.current = true;
+            setCompleting(true);
+            setAskCancel(false);
+          },
           onProgress: (sent, total) => setPct(total > 0 ? Math.min(100, Math.floor((sent / total) * 100)) : 0),
         },
       );
@@ -87,10 +106,11 @@ export function ReplaceAudio({
       close();
       onReplaced(fresh, true);
     } catch (e) {
-      if (isAbortError(e)) {
+      if (isAbortError(e) && !completingRef.current) {
         setError('Envio cancelado. O episódio não foi alterado.');
       } else {
-        const failure = describeReplaceError(e);
+        // abortado com o `complete` em voo conta como não confirmado: o servidor pode ter trocado o áudio
+        const failure = isAbortError(e) ? abortedWhileCompleting() : describeReplaceError(e);
         setError(failure.text);
         if (failure.unconfirmed) {
           // pode ter dado certo: mostra o que o servidor tem agora
@@ -100,6 +120,8 @@ export function ReplaceAudio({
       }
     } finally {
       abortRef.current = null;
+      completingRef.current = false;
+      setCompleting(false);
       setUploading(false);
     }
   }
@@ -121,9 +143,10 @@ export function ReplaceAudio({
           confirmLabel="Trocar áudio"
           busyLabel="Enviando…"
           confirmClass="btn btn-primary"
-          confirmDisabled={!file || uploading}
+          busy={uploading}
+          confirmDisabled={!file}
           onConfirm={() => void start()}
-          onCancel={() => (uploading ? abortRef.current?.abort() : close())}
+          onCancel={close}
         >
           <div className="replace-body">
             <p className="wrap">
@@ -136,7 +159,10 @@ export function ReplaceAudio({
                 Os celulares com este episódio baixado vão mostrar &quot;Atualizar&quot; para baixar a nova
                 versão.
               </li>
-              <li>Arquivos WAV e FLAC passam por conversão e o episódio fica indisponível até ela terminar.</li>
+              <li>
+                Arquivos WAV e FLAC passam por conversão: o episódio sai do feed e da lista do celular até ela
+                terminar. Os downloads offline já feitos são mantidos e mostram &quot;Atualizar&quot; depois.
+              </li>
             </ul>
             <label className="replace-check">
               <input
@@ -180,7 +206,30 @@ export function ReplaceAudio({
                 <div className="progress-fill" style={{ width: `${pct}%` }} />
               </div>
             )}
-            {uploading && <p className="muted small">Enviando… {pct}%. Cancelar interrompe o envio.</p>}
+            {uploading && <p className="muted small">Enviando… {pct}%</p>}
+            {uploading && !askCancel && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={completing}
+                title={completing ? 'Concluindo o envio: não dá mais para cancelar' : undefined}
+                onClick={() => setAskCancel(true)}
+              >
+                Cancelar envio
+              </button>
+            )}
+            {uploading && completing && <p className="muted small">Concluindo no servidor…</p>}
+            {uploading && askCancel && !completing && (
+              <div className="row" role="group" aria-label="Confirmar cancelamento do envio">
+                <span>Cancelar o envio? O episódio não será alterado.</span>
+                <button type="button" className="btn btn-sm btn-danger" onClick={() => abortRef.current?.abort()}>
+                  Sim, cancelar
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => setAskCancel(false)}>
+                  Continuar enviando
+                </button>
+              </div>
+            )}
             {error && (
               <p className="form-error wrap" role="alert">
                 {error}
