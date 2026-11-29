@@ -510,3 +510,51 @@ e2e/smoke.spec.ts
 
 - [ ] Step 1: testes (divisão em blocos por frases/limite, serviço fora do ar → status e erro claros, job idempotente/retry, limite de tamanho, estados do episódio, concatenação de WAVs com cabeçalhos corretos usando fixtures geradas).
 - [ ] Steps 2-5 + verificação real com o perfil `tts` num projeto de teste (`appodcast-tts-test`): gerar um episódio curto e tocá-lo; commits `feat(tts): servico piper`, `feat(api): criar episodio do texto`, `feat(admin): criar do texto`.
+
+---
+
+## Fase 3 — mais melhorias pedidas pelo dono (2026-11-29)
+
+> O dono pediu para implementar as funcionalidades que faltavam, "se não for demorado". Regras das fases anteriores continuam valendo (pt-BR, LF, sem NUL cru, TDD, revisão por tarefa, a posição de reprodução nunca pode ser perdida, nada de dados móveis sem perguntar, token do feed nunca em log). O app de teste do dono roda no projeto `appodcast-local` (porta 8080): NÃO mexer nele; use projetos próprios (`appodcast-t2x`) para verificações com Docker. A suíte da API usa o Postgres de teste compartilhado (127.0.0.1:55433): nunca rode duas ao mesmo tempo. Fora de escopo (explicado ao dono): notificações push (exigem HTTPS, chaves VAPID e iOS instalado) e telas de abertura (splash) do iPhone.
+
+### Task 24: Trocar o áudio de um episódio
+
+**Files:** `apps/api/src/uploads/routes.ts` (complete com `replaceEpisodeId`), `apps/api/src/worker/convert.ts` (restaurar o estado anterior), migração (coluna do estado a restaurar), `apps/admin/src/pages/EpisodeEdit.tsx`, `apps/admin/src/upload/uploader.ts`, testes.
+
+**Interfaces:** `POST /api/uploads/:id/complete { title?, replaceEpisodeId?: uuid, resetProgress?: boolean }`. Com `replaceEpisodeId`: o episódio precisa existir e estar em `draft`, `published` ou `error` (não `uploading`/`processing`; senão 409); mesma validação de áudio do upload normal (415/422 sem criar nada); em UMA transação o episódio recebe o novo `audioPath` (`audio/<id>.<ext>`), `mime`, `sizeBytes`, `durationSeconds`, `audioVersion` novo; título, descrição, notas, tema, ordem e capa NÃO mudam; o arquivo antigo é removido DEPOIS do commit (melhor esforço; se a extensão for igual, a troca é por rename atômico); para wav/flac o episódio vai a `processing` guardando o estado anterior (`restore_state`: `published`|`draft`) que o worker de conversão restaura ao terminar (em vez de sempre `draft`); progresso de escuta é mantido por padrão (o `resume` já reinicia perto do fim), `resetProgress:true` apaga as linhas de progresso do episódio. Aparelhos com download antigo veem "Atualizar" (audioVersion mudou); o feed passa a anunciar o novo arquivo. Admin: botão "Trocar áudio…" na edição do episódio (diálogo explicando o efeito, escolha de arquivo único, barra de progresso, opção "zerar o progresso de escuta"), reaproveitando `uploadFile` com a nova opção.
+
+- [ ] Step 1: testes (troca de mp3→mp3, mp3→wav com restauração do estado `published`, estado inválido 409, áudio inválido 422 sem alterar nada, arquivo antigo removido, audioVersion muda, progresso mantido/zerado, concorrência com a conversão em andamento → 409, DELETE durante a troca).
+- [ ] Steps 2-5: implementar, rodar suítes e Docker (projeto próprio), commits `feat(api): trocar audio do episodio`, `feat(admin): trocar audio`.
+
+### Task 25: Tema inteiro como ouvido/não ouvido, velocidade por tema e atualizar manual (PWA)
+
+**Files:** `apps/pwa/src/pages/{Topic,Home,Library}.tsx`, `apps/pwa/src/components/TopBar.tsx`, `apps/pwa/src/player/{player.ts,rates.ts}`, `apps/pwa/src/sync/progress-sync.ts` (só se faltar uma operação em lote), testes.
+
+**Interfaces:** na página do tema e em "Sem tema": menu "Marcar todos como ouvidos" / "Marcar todos como não ouvidos" (diálogo de confirmação com a contagem; usa `progressSync.markCompleted/markUnheard` por episódio, funciona offline com a fila existente, em sequência com progresso "12 de 40", falha de um não impede os outros, resumo ao final). Velocidade por tema: `rates.ts` guarda `{[topicKey]: rate}` (`topicKey` = id do tema ou `none`) em localStorage (try/catch); ao iniciar um episódio o player usa a velocidade do tema se existir, senão a global; mudar a velocidade no player grava para o tema do episódio atual (e a global continua sendo o padrão dos demais); a tela de velocidade diz "só para este tema" com opção "Usar em todos os temas". Atualizar manual: botão de atualizar no TopBar do Início/Biblioteca/Tema que chama o `reload()` do `useLoad` (com estado de carregando e aria-live), já que o "puxar para atualizar" está desligado.
+
+- [ ] Steps 1-5 (testes puros do lote com fila offline, escolha de velocidade, componentes onde o repositório já testa); commits `feat(pwa): marcar tema inteiro`, `feat(pwa): velocidade por tema e atualizar`.
+
+### Task 26: Favoritos / "Ouvir depois"
+
+**Files:** migração (`episodes.favorite boolean default false` + índice), `apps/api/src/episodes/{routes.ts,dto.ts,queries.ts}`, `packages/shared` (tipo/schema), `apps/pwa/src/{pages,components,api.ts}`, `apps/admin` (coluna/filtro opcional), testes.
+
+**Interfaces:** `PATCH /api/episodes/:id { favorite: boolean }` (aceito em qualquer estado), `EpisodeDTO.favorite: boolean`, `GET /api/episodes?favorite=true`; `GET /api/home` ganha `favorites: EpisodeDTO[]` (publicados, máx. 10, mais recentemente favoritados primeiro: guardar `favorited_at`). PWA: coração em linhas de episódio, página do episódio e player (aria-pressed, 44px, otimista com rollback); seção "Ouvir depois" no Início (só se houver) e chip "Favoritos" na Biblioteca; "Reproduzir tudo" em favoritos. Download offline do DTO preserva o campo. Funciona offline? A ação de favoritar precisa da rede: ao falhar mostra erro curto e desfaz (sem fila offline nesta versão).
+
+- [ ] Steps 1-5; commits `feat(api): favoritos`, `feat(pwa): ouvir depois`.
+
+### Task 27: Capa do feed em 1400 px (Apple Podcasts)
+
+**Files:** `apps/api/src/covers/images.ts`, `apps/api/src/feed/{routes.ts,xml.ts}`, testes.
+
+**Interfaces:** o feed anuncia `itunes:image` (e `<image>` do canal) apontando para `/feed/<token>/capa/<kind>/<id>?size=1400` com resposta `image/jpeg` 1400×1400 (recorte quadrado central, qualidade ~85, sem transparência: fundo branco), gerada a partir da imagem original guardada; como o original pode não existir (só guardamos 256/512/1024 webp), gerar a partir da maior variante disponível ampliando com lanczos3, e salvar a variante `-1400.jpg` no primeiro pedido (cache em disco, escrita atômica, removida junto com as outras capas); para itens sem capa usar o ícone do app gerado em 1400×1400 jpg. As rotas de capa com cookie continuam com 256/512/1024 webp. Atenção às regras do token: nada novo em log; 404 uniforme; `Cache-Control` revalidável; limite de tamanho do arquivo.
+
+- [ ] Steps 1-5; commit `feat(api): capa 1400 no feed`.
+
+### Task 28: Estatísticas de escuta
+
+**Files:** migração (`listen_stats`: dia local, tema opcional, segundos), `apps/api/src/stats/*`, `packages/shared`, `apps/pwa/src/stats/*` + integração com o player, `apps/pwa/src/pages/Stats.tsx` (nova, ligada a Ajustes/Início), `apps/admin/src/pages/Dashboard.tsx` (cartões), testes.
+
+**Interfaces:** o player acumula segundos REALMENTE ouvidos (apenas enquanto toca; soma de deltas de `timeupdate` limitada a, no máximo, 1,5 × o tempo de relógio decorrido; ignora seeks e saltos; a velocidade conta como tempo de áudio, não de relógio) por (dia local do aparelho `YYYY-MM-DD`, episódio/tema) e envia em lotes idempotentes: `POST /api/stats/listening { batchId: uuid, entries: [{ day, episodeId, seconds }] }` (JSON obrigatório; o servidor soma por (dia, tema) só uma vez por `batchId`; `seconds` por entrada ≤ 86 400; `day` válido e não mais de 2 dias no futuro; episódio inexistente é ignorado sem erro), com fila offline durável no aparelho (IndexedDB) que reenvia ao voltar a conexão, ao abrir e ao ficar visível; `GET /api/stats/listening?days=30` → `{ days: [{day, seconds}], topics: [{topicId|null, name, seconds}], totalSeconds, streakDays }` (sequência de dias seguidos com escuta ≥ 1 min). PWA: página "Sua escuta" (barras dos últimos 7/30 dias, total da semana, sequência, temas mais ouvidos) acessível pelo Início; admin: cartões "horas ouvidas na semana". Nada de dados pessoais além de segundos por dia/tema; cabe no backup/restore existentes.
+
+- [ ] Step 1: testes (acumulador puro com seeks/pausas/velocidade/relógio, idempotência do lote, dias de fronteira e fuso, streak, validações, fila offline).
+- [ ] Steps 2-5; commits `feat(api): estatisticas de escuta`, `feat(pwa): sua escuta`, `feat(admin): horas ouvidas`.
