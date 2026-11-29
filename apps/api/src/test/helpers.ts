@@ -69,7 +69,7 @@ export async function createTestApp(
     },
     async reset() {
       await app.db.execute(
-        sql`TRUNCATE TABLE progress, uploads, episodes, topics, sessions, users, feed_settings RESTART IDENTITY CASCADE`,
+        sql`TRUNCATE TABLE listen_stats, listen_batches, progress, uploads, episodes, topics, sessions, users, feed_settings RESTART IDENTITY CASCADE`,
       );
     },
   };

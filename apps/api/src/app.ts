@@ -7,6 +7,7 @@ import { MAX_COVER_BYTES } from './covers/images.js';
 import { episodeRoutes } from './episodes/routes.js';
 import { homeRoutes } from './home/routes.js';
 import { progressRoutes } from './progress/routes.js';
+import { statsRoutes } from './stats/routes.js';
 import { topicRoutes } from './topics/routes.js';
 import { feedRoutes, registerFeedGuards, uniformNotFound } from './feed/routes.js';
 import { isFeedPath, redactFeedUrl, scrubFeedText } from './feed/token.js';
@@ -103,6 +104,7 @@ export async function buildApp(config: Config, buildOpts: BuildAppOptions = {}):
   await feedRoutes(app);
   await progressRoutes(app);
   await homeRoutes(app);
+  await statsRoutes(app);
 
   app.get('/api/health', async (_req, reply) => {
     try {

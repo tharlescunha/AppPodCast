@@ -3,12 +3,14 @@ import {
   bigint,
   boolean,
   check,
+  date,
   index,
   integer,
   pgTable,
   real,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 
@@ -145,3 +147,29 @@ export const ttsJobs = pgTable(
   },
   (t) => [index('tts_jobs_status_idx').on(t.status, t.createdAt)],
 );
+
+/**
+ * Estatísticas de escuta: segundos de ÁUDIO ouvidos por (dia local do aparelho, tema). O tema vira
+ * nulo se for apagado (o histórico sobrevive); o episódio nem é guardado. Só números, nada pessoal.
+ * Dois índices únicos parciais formam a chave (day, topic_id): NULLs são distintos num único comum.
+ */
+export const listenStats = pgTable(
+  'listen_stats',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    day: date('day', { mode: 'string' }).notNull(),
+    topicId: uuid('topic_id').references(() => topics.id, { onDelete: 'set null' }),
+    seconds: integer('seconds').notNull(),
+  },
+  (t) => [
+    uniqueIndex('listen_stats_day_topic_uq').on(t.day, t.topicId).where(sql`${t.topicId} is not null`),
+    uniqueIndex('listen_stats_day_null_uq').on(t.day).where(sql`${t.topicId} is null`),
+    check('listen_stats_seconds_nonneg', sql`${t.seconds} >= 0`),
+  ],
+);
+
+/** Lotes já somados (idempotência de reenvio); ids com mais de 14 dias são apagados a cada escrita. */
+export const listenBatches = pgTable('listen_batches', {
+  batchId: uuid('batch_id').primaryKey(),
+  createdAt: createdAt(),
+});
