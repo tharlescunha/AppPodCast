@@ -27,6 +27,7 @@ interface ReqOpts {
   json?: unknown;
   /** 401 não redireciona (chamada de login / sonda de sessão). */
   noRedirect?: boolean;
+  signal?: AbortSignal;
 }
 
 async function request<T>(path: string, opts: ReqOpts = {}): Promise<T> {
@@ -41,6 +42,7 @@ async function request<T>(path: string, opts: ReqOpts = {}): Promise<T> {
     credentials: 'same-origin',
     headers,
     body,
+    signal: opts.signal,
   });
   if (res.ok) {
     if (res.status === 204) return undefined as T;
@@ -83,6 +85,8 @@ export interface ListParams {
   /** uuid do tema, ou 'none' para episódios sem tema */
   topicId?: string;
   q?: string;
+  /** aborta a requisição (os downloads automáticos têm tempo máximo por listagem) */
+  signal?: AbortSignal;
 }
 
 /**
@@ -96,7 +100,9 @@ export async function listEpisodes(params: ListParams): Promise<EpisodeDTO[]> {
   const q = params.q?.trim();
   if (q) qs.set('q', q);
   const query = qs.toString();
-  const r = await request<{ items: EpisodeDTO[] }>(`/api/episodes${query ? `?${query}` : ''}`);
+  const r = await request<{ items: EpisodeDTO[] }>(`/api/episodes${query ? `?${query}` : ''}`, {
+    signal: params.signal,
+  });
   return r.items;
 }
 export const getEpisode = (id: string) => request<EpisodeDTO>(`/api/episodes/${encodeURIComponent(id)}`);

@@ -49,6 +49,11 @@ function AutoDownloadCard() {
       <p role="status" aria-live="polite" className={label && marked > 0 && !st.running ? 'auto-line warn' : 'auto-line'}>
         {line}
       </p>
+      {marked > 0 && st.parked > 0 && (
+        <p className="auto-line warn">
+          {st.parked} {st.parked === 1 ? 'episódio com erro' : 'episódios com erro'}; tente baixar manualmente.
+        </p>
+      )}
       {marked > 0 && (
         <p className="muted small">
           {marked} {marked === 1 ? 'tema marcado' : 'temas marcados'}

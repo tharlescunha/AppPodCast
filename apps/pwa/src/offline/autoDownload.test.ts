@@ -2,7 +2,9 @@ import type { EpisodeDTO } from '@appodcast/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AutoDownloader,
+  LIST_TIMEOUT_MS,
   PAUSE_BETWEEN_MS,
+  STALL_MS,
   THROTTLE_MS,
   reasonLabel,
   runAutoDownload,
@@ -35,17 +37,21 @@ interface Env {
   have: Map<string, string>;
   state: {
     online: boolean;
-    conn: { type?: string; saveData?: boolean } | null;
+    conn: { type?: string; saveData?: boolean; effectiveType?: string } | null;
+    active: boolean;
+    listHang: Set<string>;
+    listStatus: Record<string, number>;
     limit: number | null;
     usedBase: number;
     answer: boolean;
     lists: Record<string, EpisodeDTO[]>;
     listErr: Set<string>;
-    outcome: (e: EpisodeDTO) => DownloadOutcome | Promise<DownloadOutcome>;
+    outcome: (e: EpisodeDTO, onProgress?: () => void) => DownloadOutcome | Promise<DownloadOutcome>;
     changed: Array<() => void>;
     quotaFree?: { quota: number; originUsage: number };
   };
   cancelled: string[];
+  listed: string[];
 }
 
 function makeEnv(lists: Record<string, EpisodeDTO[]>, enabledTopics = Object.keys(lists)): Env {
@@ -58,6 +64,9 @@ function makeEnv(lists: Record<string, EpisodeDTO[]>, enabledTopics = Object.key
   const st: Env['state'] = {
     online: true,
     conn: { type: 'wifi' },
+    active: true,
+    listHang: new Set(),
+    listStatus: {},
     limit: 2 * GB,
     usedBase: 0,
     answer: true,
@@ -66,7 +75,7 @@ function makeEnv(lists: Record<string, EpisodeDTO[]>, enabledTopics = Object.key
     outcome: () => ({ ok: true }),
     changed: [],
   };
-  const env = { calls, sleeps, asks: 0, dismissed, enabled, have, state: st, cancelled } as unknown as Env;
+  const env = { calls, sleeps, asks: 0, dismissed, enabled, have, state: st, cancelled, listed: [] } as unknown as Env;
   env.deps = {
     isOnline: () => st.online,
     connection: () => st.conn,
@@ -76,7 +85,11 @@ function makeEnv(lists: Record<string, EpisodeDTO[]>, enabledTopics = Object.key
       st.changed.push(fn);
       return () => void (st.changed = st.changed.filter((f) => f !== fn));
     },
+    isActive: () => st.active,
     listEpisodes: async (t) => {
+      env.listed.push(t);
+      if (st.listHang.has(t)) return new Promise<EpisodeDTO[]>(() => undefined);
+      if (st.listStatus[t]) throw Object.assign(new Error('http'), { status: st.listStatus[t] });
       if (st.listErr.has(t)) throw new Error('rede');
       return st.lists[t] ?? [];
     },
@@ -85,9 +98,9 @@ function makeEnv(lists: Record<string, EpisodeDTO[]>, enabledTopics = Object.key
       const v = have.get(e.id);
       return v === undefined ? 'none' : v === e.audioVersion ? 'done' : 'stale';
     },
-    download: async (e) => {
+    download: async (e, onProgress) => {
       calls.push(e.id);
-      const out = await st.outcome(e);
+      const out = await st.outcome(e, onProgress);
       if (out.ok) have.set(e.id, e.audioVersion);
       return out;
     },
@@ -217,12 +230,71 @@ describe('runAutoDownload: offline e conexão', () => {
     expect(env.calls).toEqual([]);
   });
 
-  it('API de conexão presente sem type (e sem saveData): segue como Wi-Fi', async () => {
+  it('API de conexão presente sem type: conexão desconhecida, pergunta (não presume Wi-Fi)', async () => {
     const env = makeEnv({ t: [ep('a', 't', 1)] });
     env.state.conn = {};
     await runAutoDownload(env.deps);
+    expect(env.asks).toBe(1);
     expect(env.calls).toEqual(['a']);
+  });
+
+  it.each(['wifi', 'ethernet'])('type %s: baixa sem perguntar', async (type) => {
+    const env = makeEnv({ t: [ep('a', 't', 1)] });
+    env.state.conn = { type, effectiveType: '4g' };
+    await runAutoDownload(env.deps);
     expect(env.asks).toBe(0);
+    expect(env.calls).toEqual(['a']);
+  });
+
+  it.each([undefined, 'unknown', 'other', 'bluetooth', 'wimax', 'none'])('type %s: desconhecido, pergunta uma vez', async (type) => {
+    const env = makeEnv({ t: [ep('a', 't', 1), ep('b', 't', 2)] });
+    env.state.conn = { type };
+    env.state.answer = false;
+    expect((await runAutoDownload(env.deps)).reason).toBe('sem-wifi-detectado');
+    expect(env.asks).toBe(1);
+    await runAutoDownload(env.deps);
+    expect(env.asks).toBe(1);
+    expect(env.calls).toEqual([]);
+  });
+
+  it.each(['slow-2g', '2g'])('Wi-Fi com effectiveType %s não é confiável: pergunta', async (effectiveType) => {
+    const env = makeEnv({ t: [ep('a', 't', 1)] });
+    env.state.conn = { type: 'wifi', effectiveType };
+    await runAutoDownload(env.deps);
+    expect(env.asks).toBe(1);
+  });
+
+  it('saveData bloqueia mesmo no Wi-Fi e type cellular bloqueia sem perguntar', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1)] });
+    env.state.conn = { type: 'ethernet', saveData: true };
+    expect((await runAutoDownload(env.deps)).reason).toBe('cellular');
+    env.state.conn = { type: 'cellular' };
+    expect((await runAutoDownload(env.deps)).reason).toBe('cellular');
+    expect(env.asks).toBe(0);
+  });
+
+  it('ask que devolve undefined (diálogo suprimido) conta como "não" e é lembrado', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1)] });
+    env.state.conn = {};
+    const ask = vi.fn(async () => undefined as unknown as boolean);
+    env.deps.ask = ask;
+    expect((await runAutoDownload(env.deps)).reason).toBe('sem-wifi-detectado');
+    await runAutoDownload(env.deps);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(env.calls).toEqual([]);
+  });
+
+  it('ask que lança: "não" lembrado, sem perguntar de novo', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1)] });
+    env.state.conn = { type: 'unknown' };
+    const ask = vi.fn(async (): Promise<boolean> => {
+      throw new Error('suprimido');
+    });
+    env.deps.ask = ask;
+    await runAutoDownload(env.deps);
+    await runAutoDownload(env.deps);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(env.calls).toEqual([]);
   });
 
   it('a conexão virou celular no meio: para antes do próximo episódio', async () => {
@@ -525,6 +597,223 @@ describe('reasonLabel', () => {
     expect(reasonLabel('desligado')).toMatch(/desligado/);
     expect(reasonLabel('offline')).toMatch(/sem conexão/);
     expect(reasonLabel('erro-lista')).toMatch(/servidor/);
+    expect(reasonLabel('sessao')).toMatch(/sessão/);
+    expect(reasonLabel('erro')).toMatch(/manual/);
     expect(reasonLabel(null)).toBeNull();
+  });
+});
+
+describe('runAutoDownload: rechecagem imediata antes de cada download (I2)', () => {
+  it('dispensar um episódio no meio da execução vale para o próximo', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1), ep('b', 't', 2), ep('c', 't', 3)] });
+    env.state.outcome = (e) => {
+      if (e.id === 'a') env.dismissed.add('b');
+      return { ok: true };
+    };
+    await runAutoDownload(env.deps);
+    expect(env.calls).toEqual(['a', 'c']);
+  });
+
+  it('episódio que o usuário baixou (ou está baixando) enquanto isso é pulado', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1), ep('b', 't', 2), ep('c', 't', 3)] });
+    const base = env.deps.stateOf;
+    let busyC = false;
+    env.deps.stateOf = (e) => (e.id === 'c' && busyC ? 'busy' : base(e));
+    env.state.outcome = (e) => {
+      if (e.id === 'a') {
+        env.have.set('b', 'v1'); // o usuário baixou b à mão
+        busyC = true; // e c está na fila do usuário
+      }
+      return { ok: true };
+    };
+    const r = await runAutoDownload(env.deps);
+    expect(env.calls).toEqual(['a']);
+    expect(r.failed).toEqual([]);
+  });
+
+  it('resultado busy (início recusado): não dispensa, não conta como falha, segue', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1), ep('b', 't', 2)] });
+    env.state.outcome = (e) => (e.id === 'a' ? { ok: false, busy: true } : { ok: true });
+    const r = await runAutoDownload(env.deps);
+    expect(env.dismissed.has('a')).toBe(false);
+    expect(r).toMatchObject({ reason: null, downloaded: ['b'], failed: [] });
+    expect(env.cancelled).toEqual([]);
+  });
+
+  it('takenOver (o usuário assumiu o episódio): sem tombstone, sem falha, e desligar o tema não cancela', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1)] });
+    env.state.outcome = async () => ({ ok: false, aborted: true, takenOver: true });
+    const r = await runAutoDownload(env.deps);
+    expect(env.dismissed.has('a')).toBe(false);
+    expect(r.failed).toEqual([]);
+    env.state.changed.forEach((f) => f());
+    expect(env.cancelled).toEqual([]);
+  });
+});
+
+describe('runAutoDownload: memória de falhas por sessão (I3)', () => {
+  it('falha uma vez: tenta de novo na próxima; falha duas: estaciona até reabrir o app', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1), ep('b', 't', 2)] });
+    env.state.outcome = (e) => (e.id === 'b' ? { ok: false } : { ok: true });
+    await runAutoDownload(env.deps);
+    expect(env.calls).toEqual(['a', 'b']);
+    const second = await runAutoDownload(env.deps);
+    expect(env.calls).toEqual(['a', 'b', 'b']); // reteste permitido
+    expect(second.parked).toBe(1);
+    const third = await runAutoDownload(env.deps);
+    expect(env.calls).toEqual(['a', 'b', 'b']); // estacionado
+    expect(third).toMatchObject({ failed: [], parked: 1 });
+  });
+
+  it('um sucesso zera a contagem', async () => {
+    const env = makeEnv({ t: [ep('b', 't', 1)] });
+    let fail = true;
+    env.state.outcome = () => (fail ? { ok: false } : { ok: true });
+    await runAutoDownload(env.deps);
+    fail = false;
+    await runAutoDownload(env.deps);
+    expect(env.have.has('b')).toBe(true);
+    expect(env.deps.session.failures?.b).toBeUndefined();
+  });
+
+  it('busy e cancelamento não contam como falha', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1)] });
+    for (const o of [{ ok: false, busy: true }, { ok: false, aborted: true }, { ok: false, busy: true }]) {
+      env.state.outcome = () => o;
+      env.dismissed.clear();
+      await runAutoDownload(env.deps);
+    }
+    expect(env.deps.session.failures?.a ?? 0).toBe(0);
+  });
+
+  it('só falhas (nada baixado) terminam com reason erro', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1)] });
+    env.state.outcome = () => ({ ok: false });
+    expect((await runAutoDownload(env.deps)).reason).toBe('erro');
+  });
+});
+
+describe('runAutoDownload: limites de tempo (I4)', () => {
+  it('lista que nunca responde: estoura em 20 s, os outros temas seguem', async () => {
+    vi.useFakeTimers();
+    try {
+      const env = makeEnv({ t1: [ep('a', 't1', 1)], t2: [ep('b', 't2', 1)] });
+      env.state.listHang.add('t1');
+      const p = runAutoDownload(env.deps);
+      await vi.advanceTimersByTimeAsync(LIST_TIMEOUT_MS + 10);
+      const r = await p;
+      expect(env.calls).toEqual(['b']);
+      expect(r.downloaded).toEqual(['b']);
+      expect(LIST_TIMEOUT_MS).toBe(20_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('download sem progresso por 60 s: aborta o item, conta falha e continua', async () => {
+    vi.useFakeTimers();
+    try {
+      const env = makeEnv({ t: [ep('a', 't', 1), ep('b', 't', 2)] });
+      env.state.outcome = (e) => (e.id === 'a' ? new Promise(() => undefined) : { ok: true });
+      const p = runAutoDownload(env.deps);
+      await vi.advanceTimersByTimeAsync(STALL_MS + 10);
+      const r = await p;
+      expect(env.cancelled).toEqual(['a']);
+      expect(r).toMatchObject({ downloaded: ['b'], failed: ['a'] });
+      expect(STALL_MS).toBe(60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('progresso reinicia o relógio de estagnação', async () => {
+    vi.useFakeTimers();
+    try {
+      const env = makeEnv({ t: [ep('a', 't', 1)] });
+      env.state.outcome = (_e, onProgress) =>
+        new Promise((resolve) => {
+          let n = 0;
+          const iv = setInterval(() => {
+            onProgress?.();
+            if (++n === 4) {
+              clearInterval(iv);
+              resolve({ ok: true });
+            }
+          }, 40_000); // 160 s no total, nunca 60 s parado
+        });
+      const p = runAutoDownload(env.deps);
+      await vi.advanceTimersByTimeAsync(170_000);
+      expect((await p).downloaded).toEqual(['a']);
+      expect(env.cancelled).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('vigia da execução inteira: aborta, libera o guarda e o próximo gatilho começa do zero', async () => {
+    vi.useFakeTimers();
+    try {
+      const env = makeEnv({ t: [ep('a', 't', 1)] });
+      let hang = true;
+      const realRefresh = env.deps.refresh;
+      env.deps.refresh = () => (hang ? new Promise<void>(() => undefined) : realRefresh());
+      const d = new AutoDownloader(env.deps, { clock: () => 0, runTimeoutMs: 60 * 60_000 });
+      const first = d.run();
+      await vi.advanceTimersByTimeAsync(60 * 60_000 + 10);
+      expect(await first).toMatchObject({ reason: 'erro' });
+      expect(d.running).toBe(false);
+      hang = false;
+      expect((await d.run())?.downloaded).toEqual(['a']); // sem esperar os 10 min
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('o vigia da execução cancela o item em andamento', async () => {
+    vi.useFakeTimers();
+    try {
+      const env = makeEnv({ t: [ep('a', 't', 1)] });
+      env.state.outcome = (_e, onProgress) =>
+        new Promise(() => {
+          setInterval(() => onProgress?.(), 10_000); // nunca termina, mas "progride"
+        });
+      const d = new AutoDownloader(env.deps, { clock: () => 0, runTimeoutMs: 5 * 60_000 });
+      const p = d.run();
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 10);
+      expect((await p)?.reason).toBe('erro');
+      expect(env.cancelled).toEqual(['a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('runAutoDownload: sessão (M1)', () => {
+  it('401 ao listar: para tudo, sem listar os outros temas', async () => {
+    const env = makeEnv({ t1: [ep('a', 't1', 1)], t2: [ep('b', 't2', 1)] });
+    env.state.listStatus.t1 = 401;
+    const r = await runAutoDownload(env.deps);
+    expect(r.reason).toBe('sessao');
+    expect(env.listed).toEqual(['t1']);
+    expect(env.calls).toEqual([]);
+  });
+
+  it('401 num download: para a execução', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1), ep('b', 't', 2)] });
+    env.state.outcome = () => ({ ok: false, status: 401 });
+    const r = await runAutoDownload(env.deps);
+    expect(r.reason).toBe('sessao');
+    expect(env.calls).toEqual(['a']);
+  });
+
+  it('sessão encerrada (logout) entre episódios para a execução em andamento', async () => {
+    const env = makeEnv({ t: [ep('a', 't', 1), ep('b', 't', 2)] });
+    env.state.outcome = () => {
+      env.state.active = false;
+      return { ok: true };
+    };
+    const r = await runAutoDownload(env.deps);
+    expect(env.calls).toEqual(['a']);
+    expect(r.reason).toBe('sessao');
   });
 });

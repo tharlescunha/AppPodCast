@@ -79,6 +79,10 @@ export interface StartOutcome {
   ok: boolean;
   /** cancelado (o usuário, ou a rotina ao desligar o tema) */
   aborted?: boolean;
+  /** início recusado: este episódio já está em andamento (não é falha nem cancelamento) */
+  busy?: boolean;
+  /** só com `auto`: o usuário assumiu o download que a rotina automática iniciou */
+  takenOver?: boolean;
   /** o erro, quando falhou */
   error?: unknown;
 }
@@ -87,6 +91,8 @@ export class DownloadsStore {
   private snap: DownloadsSnapshot;
   private readonly listeners = new Set<() => void>();
   private readonly aborts = new Map<string, AbortController>();
+  /** downloads em andamento que a rotina automática iniciou e ainda são dela (o usuário não assumiu) */
+  private readonly autoOwned = new Set<string>();
   private lastEmit = 0;
   private reconciling: Promise<void> | null = null;
   private started = false;
@@ -155,9 +161,14 @@ export class DownloadsStore {
   // ------------------------------------------------------------------ ações
 
   /** Baixa (ou atualiza/rebaixa) um episódio. Resolve quando termina; nunca lança (o erro vai para `errors`). */
-  async start(ep: EpisodeDTO): Promise<StartOutcome> {
+  async start(ep: EpisodeDTO, opts: { auto?: boolean } = {}): Promise<StartOutcome> {
     if (!this.snap.supported) return { ok: false };
-    if (this.aborts.has(ep.id)) return { ok: false, aborted: true };
+    if (this.aborts.has(ep.id)) {
+      // um início manual sobre um download automático em andamento o ADOTA: deixa de ser da rotina
+      if (!opts.auto) this.autoOwned.delete(ep.id);
+      return { ok: false, busy: true };
+    }
+    if (opts.auto) this.autoOwned.add(ep.id);
     let outcome: StartOutcome = { ok: true };
     const ac = new AbortController();
     this.aborts.set(ep.id, ac);
@@ -196,6 +207,8 @@ export class DownloadsStore {
       }
     } finally {
       this.aborts.delete(ep.id);
+      const stillAuto = this.autoOwned.delete(ep.id);
+      if (opts.auto && !stillAuto) outcome = { ...outcome, takenOver: true };
       const { [ep.id]: _a, ...active } = this.snap.active;
       void _a;
       this.set({ active });
@@ -215,6 +228,11 @@ export class DownloadsStore {
 
   cancel(id: string): void {
     this.aborts.get(id)?.abort();
+  }
+
+  /** Cancela só se o download ainda for da rotina automática (nunca um que o usuário iniciou ou assumiu). */
+  cancelAuto(id: string): void {
+    if (this.autoOwned.has(id)) this.cancel(id);
   }
 
   async remove(id: string): Promise<void> {

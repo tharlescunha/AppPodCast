@@ -185,7 +185,7 @@ describe('DownloadsStore.start: resultado (usado pelos downloads automáticos)',
     const store = new DownloadsStore(f.impl, { supported: true });
     const first = store.start(ep('a'));
     await tick();
-    await expect(store.start(ep('a'))).resolves.toEqual({ ok: false, aborted: true });
+    await expect(store.start(ep('a'))).resolves.toEqual({ ok: false, busy: true });
     expect(f.impl.download).toHaveBeenCalledTimes(1);
     f.finish('a');
     await first;
@@ -221,5 +221,43 @@ describe('createDownloadsActions: marca de "dispensado" só nas ações manuais'
     createDownloadsActions(() => store, () => prefs);
     await store.remove('gone');
     expect(prefs.dismiss).not.toHaveBeenCalled();
+  });
+});
+
+describe('DownloadsStore.start: dono automático (I2)', () => {
+  it('início duplicado devolve busy (não aborted)', async () => {
+    const f = fakeDownloads();
+    const store = new DownloadsStore(f.impl, { supported: true });
+    const first = store.start(ep('a'), { auto: true });
+    await tick();
+    await expect(store.start(ep('a'))).resolves.toEqual({ ok: false, busy: true });
+    f.finish('a');
+    await first;
+  });
+
+  it('cancelAuto só cancela o que a rotina automática iniciou', async () => {
+    const f = fakeDownloads();
+    const store = new DownloadsStore(f.impl, { supported: true });
+    const manual = store.start(ep('m'));
+    const auto = store.start(ep('x'), { auto: true });
+    await tick();
+    store.cancelAuto('m');
+    store.cancelAuto('x');
+    await expect(auto).resolves.toMatchObject({ ok: false, aborted: true });
+    expect(store.getSnapshot().active.m).toBeDefined(); // manual segue
+    f.finish('m');
+    await expect(manual).resolves.toEqual({ ok: true });
+  });
+
+  it('o usuário assumiu um download automático: cancelAuto não cancela e o resultado é takenOver', async () => {
+    const f = fakeDownloads();
+    const store = new DownloadsStore(f.impl, { supported: true });
+    const auto = store.start(ep('x'), { auto: true });
+    await tick();
+    await expect(store.start(ep('x'))).resolves.toEqual({ ok: false, busy: true }); // manual: adota
+    store.cancelAuto('x');
+    expect(store.getSnapshot().active.x).toBeDefined();
+    f.finish('x');
+    await expect(auto).resolves.toMatchObject({ ok: true, takenOver: true });
   });
 });

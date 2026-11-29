@@ -21,23 +21,44 @@ function realDeps(): AutoDownloadDeps {
   const store = downloadsStore();
   const status = autoDownloadStatus();
   return {
+    isActive: () => active,
     isOnline: () => typeof navigator === 'undefined' || navigator.onLine !== false,
     connection,
     enabledTopics: () => prefs.enabledTopics(),
     isEnabled: (k) => prefs.isEnabled(k),
     subscribe: prefs.subscribe,
     // lista COMPLETA do tema (a API devolve só os publicados, já na ordem do tema); 'none' = sem tema
-    listEpisodes: (k) => listEpisodes({ topicId: k }),
+    listEpisodes: (k, signal) => listEpisodes({ topicId: k, signal }),
     refresh: () => store.refresh(),
     stateOf: (ep): EpState => {
       const kind = downloadStateOf(store.getSnapshot(), ep).kind;
       return kind === 'queued' || kind === 'downloading' ? 'busy' : kind;
     },
-    download: async (ep) => {
-      const o = await store.start(ep);
-      return { ok: o.ok, aborted: o.aborted, quota: o.error !== undefined && isQuotaError(o.error) };
+    download: async (ep, onProgress) => {
+      // o store emite a cada avanço de bytes: serve de sinal de progresso para o vigia de estagnação
+      let last = -1;
+      const unsub = store.subscribe(() => {
+        const a = store.getSnapshot().active[ep.id];
+        if (a && a.received !== last) {
+          last = a.received;
+          onProgress();
+        }
+      });
+      try {
+        const o = await store.start(ep, { auto: true });
+        return {
+          ok: o.ok,
+          aborted: o.aborted,
+          busy: o.busy,
+          takenOver: o.takenOver,
+          quota: o.error !== undefined && isQuotaError(o.error),
+          status: (o.error as { status?: number } | null | undefined)?.status,
+        };
+      } finally {
+        unsub();
+      }
     },
-    cancel: (id) => store.cancel(id),
+    cancel: (id) => store.cancelAuto(id),
     usage: () => downloadsEngine().usage(),
     limitBytes: () => prefs.limitBytes(),
     isDismissed: (id) => prefs.isDismissed(id),
@@ -65,7 +86,13 @@ function getDownloader(): AutoDownloader {
       status.setRunning(false);
       // offline ao começar é silencioso: não troca o que o ouvinte vê na tela Downloads
       if (r.reason === 'offline' && !r.started) return;
-      status.record({ at: Date.now(), reason: r.reason, downloaded: r.downloaded.length, failed: r.failed.length });
+      status.record({
+        at: Date.now(),
+        reason: r.reason,
+        downloaded: r.downloaded.length,
+        failed: r.failed.length,
+        parked: r.parked,
+      });
     },
   }));
 }

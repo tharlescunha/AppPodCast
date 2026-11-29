@@ -9,7 +9,9 @@ export type SkipReason =
   | 'sem-espaco'
   | 'desligado'
   | 'offline'
-  | 'erro-lista';
+  | 'erro-lista'
+  | 'sessao'
+  | 'erro';
 
 type KV = Pick<Storage, 'getItem' | 'setItem'>;
 /** Função (e não o objeto) porque só ler `localStorage` já lança em alguns navegadores (modo privado, dados bloqueados). */
@@ -164,6 +166,8 @@ export interface AutoStatusSnapshot {
   reason: SkipReason | null;
   downloaded: number;
   failed: number;
+  /** episódios que a rotina desistiu de baixar nesta sessão (falharam seguido) */
+  parked: number;
 }
 
 const REASONS: readonly string[] = [
@@ -174,6 +178,8 @@ const REASONS: readonly string[] = [
   'desligado',
   'offline',
   'erro-lista',
+  'sessao',
+  'erro',
 ];
 
 export class AutoDownloadStatusStore {
@@ -182,12 +188,13 @@ export class AutoDownloadStatusStore {
 
   constructor(private readonly storage: StorageGetter = defaultStorage) {
     const v = readJson(storage, STATUS_KEY);
-    const base: AutoStatusSnapshot = { running: false, current: null, lastRunAt: null, reason: null, downloaded: 0, failed: 0 };
+    const base: AutoStatusSnapshot = { running: false, current: null, lastRunAt: null, reason: null, downloaded: 0, failed: 0, parked: 0 };
     if (isObj(v)) {
       if (typeof v.lastRunAt === 'number') base.lastRunAt = v.lastRunAt;
       if (typeof v.reason === 'string' && REASONS.includes(v.reason)) base.reason = v.reason as SkipReason;
       if (typeof v.downloaded === 'number') base.downloaded = v.downloaded;
       if (typeof v.failed === 'number') base.failed = v.failed;
+      if (typeof v.parked === 'number') base.parked = v.parked;
     }
     this.snap = base;
   }
@@ -213,13 +220,15 @@ export class AutoDownloadStatusStore {
     this.set({ current });
   }
 
-  record(r: { at: number; reason: SkipReason | null; downloaded: number; failed: number }): void {
-    this.set({ lastRunAt: r.at, reason: r.reason, downloaded: r.downloaded, failed: r.failed, current: null });
+  record(r: { at: number; reason: SkipReason | null; downloaded: number; failed: number; parked?: number }): void {
+    const parked = r.parked ?? 0;
+    this.set({ lastRunAt: r.at, reason: r.reason, downloaded: r.downloaded, failed: r.failed, parked, current: null });
     writeJson(this.storage, STATUS_KEY, {
       lastRunAt: r.at,
       reason: r.reason,
       downloaded: r.downloaded,
       failed: r.failed,
+      parked,
     });
   }
 }
