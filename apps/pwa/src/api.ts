@@ -1,4 +1,5 @@
-import type { EpisodeDTO, ListenStatus, ProgressDTO, TopicDTO } from '@appodcast/shared';
+import type { EpisodeDTO, ListenStatus, ListeningBatch, ListeningStatsDTO, ProgressDTO, TopicDTO } from '@appodcast/shared';
+import { deviceTimeZone } from './stats/day';
 
 export class ApiError extends Error {
   constructor(
@@ -144,4 +145,29 @@ export const progressApi = {
  */
 export function audioUrl(ep: { id: string; audioVersion: string }): string {
   return `/api/episodes/${encodeURIComponent(ep.id)}/audio?v=${encodeURIComponent(ep.audioVersion)}`;
+}
+
+/**
+ * Envia um lote de escuta e devolve o status HTTP (rejeita só em falha de rede). Não usa `request`:
+ * a fila decide sozinha o que fazer com cada status e um 401 não deve redirecionar a partir de um
+ * envio em segundo plano. `keepalive` deixa o pedido sobreviver ao fechamento da página (limite ~64 KB).
+ */
+export async function postListening(batch: ListeningBatch, opts: { keepalive?: boolean } = {}): Promise<number> {
+  const body = JSON.stringify(batch);
+  const res = await fetch('/api/stats/listening', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+    keepalive: opts.keepalive === true && body.length < 60_000,
+  });
+  return res.status;
+}
+
+/** Estatísticas de escuta dos últimos `days` dias; `tz` diz ao servidor qual é "hoje" no aparelho. */
+export function getListening(days: number, signal?: AbortSignal): Promise<ListeningStatsDTO> {
+  const tz = deviceTimeZone();
+  const qs = new URLSearchParams({ days: String(days) });
+  if (tz) qs.set('tz', tz);
+  return request<ListeningStatsDTO>(`/api/stats/listening?${qs.toString()}`, { signal });
 }

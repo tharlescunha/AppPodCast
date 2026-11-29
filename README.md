@@ -132,6 +132,15 @@ Gerou o áudio de novo (ou corrigiu o arquivo)? Em vez de excluir o episódio, a
 - **Por dentro.** O áudio novo é montado em arquivo temporário e entra por `rename` atômico: quem está ouvindo o arquivo antigo termina de ouvi-lo. Banco e disco mudam juntos; uma queda no meio é desfeita na próxima partida da API (sobras `audio/<id>.<ext>.old` são conferidas pelo `audioVersion` e removidas ou devolvidas ao lugar).
 - **API.** `POST /api/uploads/:id/complete` com `{ "replaceEpisodeId": "<uuid>", "resetProgress": false }` (o `title` é ignorado). `404 episode_not_found` e `409 episode_busy` mantêm o upload para nova tentativa; `422` descarta o upload e nada muda.
 
+## Estatísticas de escuta
+
+O app mostra a tela **Sua escuta** (Ajustes e cartão no Início): tempo ouvido na semana, comparação com a semana anterior, gráfico de 7 e 30 dias, sequência de dias e temas mais ouvidos. O painel de administração mostra "Horas ouvidas na semana" e "Sequência de dias".
+
+- **Tempo ouvido é tempo de áudio**, não de relógio: ouvir 10 minutos a 1,5x conta 15 minutos. Só conta enquanto o áudio toca (inclusive com a tela bloqueada); pausas, buscas para frente/trás e travamentos não contam.
+- Os dias seguem a **data do aparelho** (fuso do celular). A sequência conta os dias seguidos com pelo menos 1 minuto de escuta, até hoje (ou ontem, se hoje ainda não chegou a 1 minuto).
+- O app acumula a escuta e envia em lotes (a cada 30 s de áudio, ao pausar e ao fechar). Sem internet, os lotes ficam guardados no aparelho e seguem quando a conexão volta; um lote nunca é somado duas vezes.
+- O que fica guardado no servidor: apenas **segundos por dia e por tema** (nenhum episódio, horário ou dado pessoal). Os dados são de um só dono (o usuário do painel), ficam no Postgres e entram automaticamente no backup e na restauração. Apagar um tema mantém o histórico (passa a contar como "Sem tema").
+
 ## Instalar o app no celular
 
 - **iPhone (Safari):** abra o endereço do app, toque em **Compartilhar** e depois em **Adicionar à Tela de Início**. Abra pelo ícone criado.

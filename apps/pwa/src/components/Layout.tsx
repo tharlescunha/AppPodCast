@@ -5,6 +5,7 @@ import { pauseAutoDownload, startAutoDownload } from '../offline/autoDownloadApp
 import { startDownloadsSync } from '../offline/downloadsStore';
 import { forgetPlayedOnSignOut, restoreLastPlayed, usePlayerState } from '../player/playerStore';
 import { startProgressSync } from '../sync/instance';
+import { startStatsSync } from '../stats/instance';
 import { cacheUsername, cachedUsername, clearCachedUsername, resolveSession, type SessionState } from '../session';
 import { BottomNav } from './BottomNav';
 import { FavoriteNotice } from './FavoriteButton';
@@ -47,6 +48,7 @@ export function Layout() {
   useEffect(() => {
     if (session?.kind === 'authenticated') {
       startProgressSync();
+      startStatsSync();
       // confere os downloads com o servidor (remove os apagados, marca versão nova/arquivo sumido)
       startDownloadsSync();
       // reabre no último episódio (pausado); a posição espera o pull que startProgressSync acabou de iniciar

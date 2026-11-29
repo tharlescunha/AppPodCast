@@ -1,6 +1,6 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { Link } from 'react-router-dom';
-import { home } from '../api';
+import { getListening, home } from '../api';
 import { RefreshButton } from '../components/RefreshButton';
 import { CoverImage } from '../components/CoverImage';
 import { EpisodeRow, statusLabel } from '../components/EpisodeRow';
@@ -11,6 +11,8 @@ import { useLoad } from '../hooks';
 import { mergeFavorites } from '../lib/favorites';
 import { settledLoad, useFavoriteSnapshot } from '../lib/favoritesApp';
 import { progressPercent } from '../format';
+import { formatListened, streakText, weekSummary } from '../lib/stats';
+import { ChevronIcon } from '../components/Icons';
 import { noTopicCard, showNoTopic } from '../noTopic';
 import { playEpisode } from '../player/playerStore';
 
@@ -20,6 +22,23 @@ function greeting(d = new Date()): string {
   if (h < 12) return 'Bom dia';
   if (h < 18) return 'Boa tarde';
   return 'Boa noite';
+}
+
+/** Cartão pequeno que leva a "Sua escuta"; some em silêncio se a busca falhar (sem rede). */
+function ListeningCard() {
+  const { data } = useLoad(() => getListening(14).catch(() => null), []);
+  if (!data) return null;
+  const week = weekSummary(data.days).thisWeek;
+  const text = week > 0 || data.streakDays > 0 ? `Esta semana: ${formatListened(week)}` : 'Ainda não há escuta registrada';
+  return (
+    <Link to="/escuta" className="stats-card">
+      <span>
+        <strong>Sua escuta</strong>
+        <span className="muted small">{data.streakDays > 0 ? `${text} · ${streakText(data.streakDays)}` : text}</span>
+      </span>
+      <ChevronIcon />
+    </Link>
+  );
 }
 
 function ContinueCard({ ep, list }: { ep: EpisodeDTO; list: EpisodeDTO[] }) {
@@ -88,6 +107,7 @@ export function Home() {
       ) : (
         data && (
           <>
+            <ListeningCard />
             {data.continueListening.length > 0 && (
               <section aria-labelledby="h-cont">
                 <h2 className="section-title" id="h-cont">Continuar ouvindo</h2>

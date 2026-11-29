@@ -118,6 +118,13 @@ export function Settings() {
           <strong className="truncate">{user || '—'}</strong>
         </li>
         <li>
+          <Link to="/escuta" className="settings-item settings-link">
+            <span>Sua escuta</span>
+            <span className="muted small">Horas e sequência</span>
+            <ChevronIcon />
+          </Link>
+        </li>
+        <li>
           {/* Downloads: a Task 16 preenche a tela (episódios offline). */}
           <Link to="/downloads" className="settings-item settings-link">
             <span>Downloads</span>

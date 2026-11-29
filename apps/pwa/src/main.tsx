@@ -10,6 +10,7 @@ import { Library } from './pages/Library';
 import { Login } from './pages/Login';
 import { PlayerScreen } from './pages/PlayerScreen';
 import { Settings } from './pages/Settings';
+import { Stats } from './pages/Stats';
 import { Topic } from './pages/Topic';
 import { EmptyState } from './components/States';
 import { isPlaying } from './player/playerStore';
@@ -26,6 +27,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="biblioteca" element={<Library />} />
           <Route path="downloads" element={<Downloads />} />
           <Route path="ajustes" element={<Settings />} />
+          <Route path="escuta" element={<Stats />} />
           <Route path="tema/:id" element={<Topic />} />
           <Route path="episodio/:id" element={<Episode />} />
           <Route path="player" element={<PlayerScreen />} />
