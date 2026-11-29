@@ -561,6 +561,22 @@ export class ProgressSync {
     return out;
   }
 
+  /**
+   * Somente leitura: quantos destes episódios ainda têm uma ação (ouvido/não ouvido) na fila
+   * durável, esperando o servidor. Falha de leitura conta como 0 para o episódio.
+   */
+  async queuedActions(ids: string[]): Promise<number> {
+    const flags = await Promise.all(
+      ids.map((id) =>
+        this.store.peekQueue(id).then(
+          (e) => (e?.action ? 1 : 0) as number,
+          () => 0,
+        ),
+      ),
+    );
+    return flags.reduce((a, b) => a + b, 0);
+  }
+
   /** `durationSeconds` (se conhecida) vira a posição local, como o servidor faz em /complete. */
   markCompleted(episodeId: string, durationSeconds?: number | null): Promise<void> {
     return this.intent(episodeId, 'complete', durationSeconds);

@@ -13,8 +13,8 @@ import { TopicActionsSheet } from '../components/TopicActionsSheet';
 import { formatBytes, formatDuration } from '../format';
 import { useLoad } from '../hooks';
 import { downloadsActions, downloadStateOf, useDownloads } from '../offline/downloadsStore';
-import { confirmText, progressText, shouldAnnounce, summaryText } from '../lib/bulkText';
-import { playEpisode } from '../player/playerStore';
+import { confirmText, needsOfflineNote, progressText, shouldAnnounce, summaryText } from '../lib/bulkText';
+import { getPlayerState, playEpisode } from '../player/playerStore';
 import { pendingTargets, type BulkAction } from '../sync/bulk';
 import { useBulkMark } from '../sync/useBulkMark';
 import { useLocalProgress } from '../sync/useLocalProgress';
@@ -36,8 +36,9 @@ export function Topic() {
   const { view, refresh } = useLocalProgress(items);
   const rows = view ?? items;
   const [menuOpen, setMenuOpen] = useState(false);
-  const bulk = useBulkMark(refresh, eps.reload);
+  const bulk = useBulkMark(id, refresh, eps.reload);
   const running = bulk.state.phase === 'running';
+  const menuDisabled = !rows || rows.length === 0 || running || bulk.blocked;
   // "Atualizar" recarrega o tema e a lista; sem rede os dados antigos continuam na tela
   const refreshLoad = {
     loading: eps.loading || topics.loading,
@@ -67,9 +68,17 @@ export function Topic() {
   }
   function markAll(action: BulkAction) {
     setMenuOpen(false);
-    const targets = pendingTargets(rows ?? [], action);
+    // o episódio que está tocando não entra (o player regrava a posição dele a cada instante)
+    const playingId = getPlayerState().current?.id;
+    const all = pendingTargets(rows ?? [], action);
+    const targets = all.filter((t) => t.id !== playingId);
+    const keptCurrent = targets.length !== all.length;
     if (targets.length === 0) return;
-    if (window.confirm(confirmText(targets.length, action))) void bulk.start(targets, action);
+    // sem rede, ou lista antiga na tela: avisa que sincroniza depois e que episódio novo não entra
+    const offline = needsOfflineNote({ online: navigator.onLine !== false, stale: !!eps.error && !!eps.data });
+    if (window.confirm(confirmText(targets.length, action, { keptCurrent, offline }))) {
+      bulk.start(targets, action, offline);
+    }
   }
   function cancelAll() {
     (items ?? []).forEach((e) => downloadsActions.cancel(e.id));
@@ -86,11 +95,19 @@ export function Topic() {
             className="icon-btn"
             aria-label="Mais ações"
             aria-haspopup="dialog"
-            disabled={!rows || rows.length === 0 || running}
-            onClick={() => setMenuOpen(true)}
+            aria-disabled={menuDisabled}
+            aria-describedby={bulk.blocked || running ? 'bulk-busy-note' : undefined}
+            onClick={() => {
+              if (!menuDisabled) setMenuOpen(true);
+            }}
           >
             <MoreIcon />
           </button>
+          {(bulk.blocked || running) && (
+            <span id="bulk-busy-note" className="sr-only">
+              Há uma marcação em andamento neste tema.
+            </span>
+          )}
           </>
         }
       />
@@ -167,8 +184,8 @@ export function Topic() {
       )}
       {menuOpen && rows && (
         <TopicActionsSheet
-          heardPending={pendingTargets(rows, 'heard').length}
-          unheardPending={pendingTargets(rows, 'unheard').length}
+          heardPending={pendingTargets(rows, 'heard').filter((t) => t.id !== getPlayerState().current?.id).length}
+          unheardPending={pendingTargets(rows, 'unheard').filter((t) => t.id !== getPlayerState().current?.id).length}
           onPick={markAll}
           onClose={() => setMenuOpen(false)}
         />

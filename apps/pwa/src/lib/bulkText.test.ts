@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { confirmText, progressText, shouldAnnounce, summaryText } from './bulkText';
+import { confirmText, needsOfflineNote, progressText, shouldAnnounce, summaryText } from './bulkText';
 
 const f = (n: number) => Array.from({ length: n }, (_, i) => 'e' + i);
 
@@ -14,6 +14,34 @@ describe('bulkText', () => {
     expect(t).toMatch(/^Marcar 3 episódios como não ouvidos\?/);
     expect(t).toMatch(/posição.*zerada/);
     expect(confirmText(1, 'unheard')).toMatch(/^Marcar 1 episódio como não ouvido\?/);
+  });
+
+  it('confirmação cita o episódio que está tocando e o modo offline/lista antiga', () => {
+    const k = confirmText(5, 'heard', { keptCurrent: true });
+    expect(k).toContain('O episódio que está tocando não será alterado.');
+    expect(confirmText(5, 'heard')).not.toContain('tocando');
+    const off = confirmText(5, 'unheard', { offline: true });
+    expect(off).toContain('Sem conexão: as marcações serão sincronizadas ao reconectar e episódios novos não entram.');
+    expect(off).toMatch(/posição.*zerada/);
+    expect(confirmText(5, 'heard')).not.toContain('Sem conexão');
+  });
+
+  it('needsOfflineNote: sem rede ou lista antiga (última carga falhou)', () => {
+    expect(needsOfflineNote({ online: true, stale: false })).toBe(false);
+    expect(needsOfflineNote({ online: false, stale: false })).toBe(true);
+    expect(needsOfflineNote({ online: true, stale: true })).toBe(true);
+  });
+
+  it('resumo: na fila para sincronizar e episódio mantido', () => {
+    expect(summaryText({ total: 3, done: 3, failed: [], kept: [], cancelled: false, queued: 3 })).toBe(
+      '3 marcados (na fila para sincronizar)',
+    );
+    expect(summaryText({ total: 3, done: 2, failed: [], kept: ['x'], cancelled: false })).toBe(
+      '2 marcados. 1 episódio em reprodução foi mantido',
+    );
+    expect(summaryText({ total: 3, done: 2, failed: ['y'], kept: ['x'], cancelled: false, queued: 1 })).toBe(
+      '2 marcados (na fila para sincronizar), 1 falhou. 1 episódio em reprodução foi mantido',
+    );
   });
 
   it('progresso "12 de 40"', () => {

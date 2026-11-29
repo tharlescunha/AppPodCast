@@ -951,4 +951,18 @@ describe('ProgressSync', () => {
       expect(await store.get('e3')).toBeNull();
     });
   });
+
+  describe('queuedActions (fila durável, somente leitura)', () => {
+    it('conta ações pendentes offline e zera depois que o servidor confirma', async () => {
+      const { server, sync } = setup();
+      server.control.offline = true;
+      await sync.markCompleted('e1', 600);
+      await sync.markUnheard('e2');
+      expect(await sync.queuedActions(['e1', 'e2', 'e3'])).toBe(2);
+      server.control.offline = false;
+      await sync.drain();
+      await sync.whenIdle();
+      expect(await sync.queuedActions(['e1', 'e2', 'e3'])).toBe(0);
+    });
+  });
 });

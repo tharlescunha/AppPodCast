@@ -26,7 +26,11 @@ export interface BulkResult {
   done: number;
   /** Ids que lançaram erro (os outros seguiram). */
   failed: string[];
+  /** Ids pulados porque o episódio está tocando agora (não se mexe na posição dele). */
+  kept: string[];
   cancelled: boolean;
+  /** Quantos marcados ficaram na fila durável para sincronizar (preenchido por startBulk). */
+  queued?: number;
 }
 
 export interface BulkOptions {
@@ -34,6 +38,8 @@ export interface BulkOptions {
   onProgress?: (p: BulkProgress) => void;
   /** Chamado depois de cada episódio (ok=false se lançou): a tela relê o estado local. */
   onItem?: (id: string, ok: boolean) => void;
+  /** Reavaliado ANTES de cada escrita: true = não mexer neste episódio (conta como mantido). */
+  skip?: (id: string) => boolean;
   /** Cancelar para depois do episódio em andamento. */
   signal?: AbortSignal;
 }
@@ -54,12 +60,22 @@ export function pendingTargets(
  * A falha de um não interrompe os demais; cancelar para depois do episódio atual.
  */
 export async function markMany(items: BulkItem[], action: BulkAction, opts: BulkOptions): Promise<BulkResult> {
-  const result: BulkResult = { total: items.length, done: 0, failed: [], cancelled: false };
+  const result: BulkResult = { total: items.length, done: 0, failed: [], kept: [], cancelled: false };
   let processed = 0;
   for (const item of items) {
     if (opts.signal?.aborted) {
       result.cancelled = true;
       break;
+    }
+    if (opts.skip?.(item.id)) {
+      result.kept.push(item.id);
+      processed++;
+      try {
+        opts.onProgress?.({ processed, total: items.length, done: result.done, failed: result.failed.length });
+      } catch {
+        /* ouvinte com defeito */
+      }
+      continue;
     }
     let ok = true;
     try {

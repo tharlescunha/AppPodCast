@@ -102,8 +102,42 @@ describe('markMany', () => {
   it('lista vazia: resultado vazio, sem progresso', async () => {
     const onProgress = vi.fn();
     const r = await markMany([], 'heard', { sync: fakeSync().sync, onProgress });
-    expect(r).toEqual({ total: 0, done: 0, failed: [], cancelled: false });
+    expect(r).toEqual({ total: 0, done: 0, failed: [], kept: [], cancelled: false });
     expect(onProgress).not.toHaveBeenCalled();
+  });
+});
+
+describe('markMany: episódio em reprodução (skip)', () => {
+  it('pula o episódio indicado (ouvidos e não ouvidos), sem escrever, e o conta como mantido', async () => {
+    for (const action of ['heard', 'unheard'] as const) {
+      const f = fakeSync();
+      const r = await markMany(items('a', 'b', 'c'), action, { sync: f.sync, skip: (id) => id === 'b' });
+      const k = action === 'heard' ? 'c' : 'u';
+      expect(f.calls).toEqual([k + ':a', k + ':c']);
+      expect(r).toMatchObject({ total: 3, done: 2, kept: ['b'], failed: [] });
+    }
+  });
+
+  it('o skip é reavaliado ANTES de cada escrita (o usuário troca de episódio no meio do lote)', async () => {
+    const f = fakeSync({ delayMs: 2 });
+    let playing = 'x';
+    const r = await markMany(items('a', 'b', 'c'), 'heard', {
+      sync: f.sync,
+      skip: (id) => id === playing,
+      onItem: (id) => {
+        if (id === 'a') playing = 'c'; // passou a tocar o c depois de marcar o a
+      },
+    });
+    expect(f.calls).toEqual(['c:a', 'c:b']);
+    expect(r.kept).toEqual(['c']);
+    expect(r.done).toBe(2);
+  });
+
+  it('o progresso conta o episódio mantido (chega a total)', async () => {
+    const f = fakeSync();
+    const seen: number[] = [];
+    await markMany(items('a', 'b'), 'heard', { sync: f.sync, skip: (id) => id === 'a', onProgress: (p) => seen.push(p.processed) });
+    expect(seen).toEqual([1, 2]);
   });
 });
 
