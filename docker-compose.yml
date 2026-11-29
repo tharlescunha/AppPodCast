@@ -38,7 +38,15 @@ services:
       # origem publica usada nas URLs do feed RSS privado (ex.: https://podcast.seudominio.com);
       # vazio = deduzir de Host / X-Forwarded-Proto
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      # texto para audio (opcional): o servico `tts` so existe com o perfil tts
+      # (docker compose --profile tts up -d --build). A API NAO depende dele para iniciar.
+      TTS_URL: ${TTS_URL:-http://tts:5002}
+      TTS_TIMEOUT_MS: ${TTS_TIMEOUT_MS:-120000}
       NODE_ENV: production
+    # default: o gateway e o banco; tts_internal: o servico tts (opcional, rede sem saida)
+    networks:
+      - default
+      - tts_internal
     volumes:
       - media:/data/media
     healthcheck:
@@ -90,6 +98,25 @@ services:
       timeout: 3s
       retries: 10
 
+  # Texto para audio local (opcional): docker compose --profile tts up -d --build
+  # Piper (CPU, sem GPU); as vozes pt-BR sao baixadas no BUILD, sem rede em execucao. Nao e
+  # publicado no host: so a API o acessa, em http://tts:5002.
+  tts:
+    build:
+      context: ./tts
+    restart: unless-stopped
+    profiles: ["tts"]
+    mem_limit: 1536m
+    # rede interna (sem rota para fora): o servico nunca precisa nem consegue acessar a internet
+    networks:
+      - tts_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5002/health', timeout=4).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
   # Tunel Cloudflare (opcional): docker compose --profile tunnel up -d
   # No Cloudflare, aponte o servico do tunel para http://gateway:80
   cloudflared:
@@ -104,6 +131,10 @@ services:
     depends_on:
       gateway:
         condition: service_healthy
+
+networks:
+  tts_internal:
+    internal: true
 
 volumes:
   pgdata:
