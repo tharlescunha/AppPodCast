@@ -17,6 +17,15 @@ export function sortTopics<T extends Pick<TopicDTO, 'name'>>(topics: T[]): T[] {
   return [...topics].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
 }
 
+/** Nova lista com o item de `index` trocado com o vizinho (`delta` -1 ou +1); `null` se sair dos limites. */
+export function moveItem<T>(list: readonly T[], index: number, delta: -1 | 1): T[] | null {
+  const j = index + delta;
+  if (index < 0 || index >= list.length || j < 0 || j >= list.length) return null;
+  const next = [...list];
+  [next[index], next[j]] = [next[j]!, next[index]!];
+  return next;
+}
+
 /** Último tema escolhido no envio; `null` ("Sem tema") se não existir mais ou o storage falhar. */
 export function readLastTopic(
   topics: Pick<TopicDTO, 'id'>[],

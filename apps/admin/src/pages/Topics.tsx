@@ -7,12 +7,14 @@ import {
   listEpisodes,
   listTopics,
   reorderTopic,
+  reorderTopics,
   updateTopic,
   uploadCover,
 } from '../api';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CoverImage } from '../components/CoverImage';
 import { StatusBadge } from '../components/StatusBadge';
+import { moveItem } from '../topics';
 
 export function Topics() {
   const [topics, setTopics] = useState<TopicDTO[] | null>(null);
@@ -24,6 +26,7 @@ export function Topics() {
   const [toDelete, setToDelete] = useState<TopicDTO | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -50,6 +53,24 @@ export function Topics() {
         const fe = err.fieldErrors();
         setCreateErrors(Object.keys(fe).length ? fe : { name: 'Informe o nome do tema' });
       } else setError('Falha ao criar o tema.');
+    }
+  }
+
+  async function moveTopic(i: number, d: -1 | 1) {
+    if (!topics || moving) return;
+    const next = moveItem(topics, i, d);
+    if (!next) return;
+    const before = topics;
+    setTopics(next);
+    setMoving(true);
+    setError(null);
+    try {
+      await reorderTopics(next.map((x) => x.id));
+    } catch {
+      setTopics(before);
+      setError('Não foi possível salvar a nova ordem dos temas.');
+    } finally {
+      setMoving(false);
     }
   }
 
@@ -93,7 +114,7 @@ export function Topics() {
         <p className="empty">Nenhum tema ainda. Crie o primeiro acima.</p>
       ) : (
         <ul className="topic-list">
-          {topics.map((t) => (
+          {topics.map((t, i) => (
             <li key={t.id} className="card topic">
               {editing === t.id ? (
                 <TopicEditor
@@ -105,6 +126,10 @@ export function Topics() {
                 />
               ) : (
                 <div className="topic-head">
+                  <div className="topic-move" role="group" aria-label={`Posição do tema ${t.name}`}>
+                    <button className="btn btn-sm" aria-label={`Subir tema ${t.name}`} disabled={moving || i === 0} onClick={() => void moveTopic(i, -1)}>↑</button>
+                    <button className="btn btn-sm" aria-label={`Descer tema ${t.name}`} disabled={moving || i === topics.length - 1} onClick={() => void moveTopic(i, 1)}>↓</button>
+                  </div>
                   <CoverImage url={t.coverUrl} name={t.name} size={56} />
                   <div className="min0 grow">
                     <h2 className="topic-name clamp-2">{t.name}</h2>

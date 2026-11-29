@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, listEpisodes, login, setUnauthorizedHandler } from './api';
+import { ApiError, listEpisodes, login, reorderTopics, setUnauthorizedHandler } from './api';
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -29,6 +29,15 @@ describe('api', () => {
     fetchMock.mockResolvedValue(jsonResponse(401, { error: 'invalid_credentials' }));
     await expect(login('a', 'b')).rejects.toMatchObject({ status: 401, code: 'invalid_credentials' });
     expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it('reorderTopics envia POST /api/topics/reorder com topicIds', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: true }));
+    await reorderTopics(['a', 'b']);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('/api/topics/reorder');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({ topicIds: ['a', 'b'] });
   });
 
   it('listEpisodes monta a query com escape e omite indefinidos', async () => {

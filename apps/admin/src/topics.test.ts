@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LAST_TOPIC_KEY, readLastTopic, sortTopics, writeLastTopic } from './topics';
+import { LAST_TOPIC_KEY, moveItem, readLastTopic, sortTopics, writeLastTopic } from './topics';
 
 const t = (id: string, name: string) => ({ id, name });
 
@@ -55,5 +55,19 @@ describe('último tema escolhido', () => {
   });
   it('a chave usa o prefixo do painel', () => {
     expect(LAST_TOPIC_KEY.startsWith('appodcast-admin:')).toBe(true);
+  });
+});
+
+describe('moveItem', () => {
+  it('troca com o vizinho sem alterar a lista original', () => {
+    const src = ['a', 'b', 'c'];
+    expect(moveItem(src, 1, -1)).toEqual(['b', 'a', 'c']);
+    expect(moveItem(src, 1, 1)).toEqual(['a', 'c', 'b']);
+    expect(src).toEqual(['a', 'b', 'c']);
+  });
+  it('nos limites devolve null', () => {
+    expect(moveItem(['a', 'b'], 0, -1)).toBeNull();
+    expect(moveItem(['a', 'b'], 1, 1)).toBeNull();
+    expect(moveItem(['a'], 3, 1)).toBeNull();
   });
 });

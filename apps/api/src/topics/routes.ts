@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { topicInputSchema, type TopicDTO } from '@appodcast/shared';
-import { and, asc, count, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
@@ -18,6 +18,7 @@ import type { Db } from '../db/client.js';
 import { episodes, topics } from '../db/schema.js';
 
 const idSchema = z.string().uuid();
+const reorderSchema = z.object({ topicIds: z.array(idSchema) });
 const queryCoverSchema = z.object({
   size: z.coerce
     .number()
@@ -38,7 +39,7 @@ function toDto(row: typeof topics.$inferSelect, episodeCount: number): TopicDTO 
 
 /** Temas com contagem de episódios (só publicados, salvo includeDrafts). */
 export async function listTopicDtos(db: Db, includeDrafts: boolean): Promise<TopicDTO[]> {
-  const rows = await db.select().from(topics).orderBy(asc(topics.order), asc(topics.createdAt));
+  const rows = await db.select().from(topics).orderBy(asc(topics.order), asc(topics.name), asc(topics.createdAt));
   const counts = new Map<string, number>();
   if (rows.length > 0) {
     const ids = rows.map((r) => r.id);
@@ -86,9 +87,44 @@ export async function topicRoutes(app: FastifyInstance): Promise<void> {
     if (!parsed.success) return validationError(reply, parsed.error);
     const [row] = await db
       .insert(topics)
-      .values({ name: parsed.data.name, description: parsed.data.description ?? '' })
+      .values({
+        name: parsed.data.name,
+        description: parsed.data.description ?? '',
+        // novos temas entram no fim da lista
+        order: sql`(select coalesce(max(${topics.order}), -1) + 1 from ${topics})`,
+      })
       .returning();
     return reply.code(201).send(toDto(row!, 0));
+  });
+
+  app.post('/api/topics/reorder', auth, async (req, reply) => {
+    const parsed = reorderSchema.safeParse(req.body);
+    if (!parsed.success) return validationError(reply, parsed.error);
+    const ids = parsed.data.topicIds;
+    if (new Set(ids).size !== ids.length) {
+      return reply.code(422).send({ error: 'validation_error', message: 'IDs de tema repetidos.' });
+    }
+    // verificação e renumeração na mesma transação; o lock serializa reordenações concorrentes.
+    // Lista parcial: o resto vem depois, na ordem em que já estava.
+    const ok = await db.transaction(async (tx) => {
+      const current = await tx
+        .select({ id: topics.id })
+        .from(topics)
+        .orderBy(asc(topics.order), asc(topics.name), asc(topics.createdAt))
+        .for('no key update');
+      const members = new Set(current.map((c) => c.id));
+      if (!ids.every((x) => members.has(x))) return false;
+      const listed = new Set(ids);
+      const finalOrder = [...ids, ...current.map((c) => c.id).filter((x) => !listed.has(x))];
+      for (const [i, topicId] of finalOrder.entries()) {
+        await tx.update(topics).set({ order: i }).where(eq(topics.id, topicId));
+      }
+      return true;
+    });
+    if (!ok) {
+      return reply.code(422).send({ error: 'validation_error', message: 'Há temas que não existem.' });
+    }
+    return { ok: true };
   });
 
   app.patch('/api/topics/:id', auth, async (req, reply) => {

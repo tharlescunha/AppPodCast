@@ -134,6 +134,8 @@ export const createTopic = (input: { name: string; description?: string }) =>
 export const updateTopic = (id: string, input: { name?: string; description?: string }) =>
   request<TopicDTO>(`/api/topics/${id}`, { method: 'PATCH', json: input });
 export const deleteTopic = (id: string) => request<void>(`/api/topics/${id}`, { method: 'DELETE' });
+export const reorderTopics = (topicIds: string[]) =>
+  request<{ ok: true }>('/api/topics/reorder', { method: 'POST', json: { topicIds } });
 export const reorderTopic = (id: string, episodeIds: string[]) =>
   request<{ ok: true }>(`/api/topics/${id}/reorder`, { method: 'POST', json: { episodeIds } });
 

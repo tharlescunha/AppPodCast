@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { access, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createTestApp } from '../test/helpers.js';
 import { episodes, topics } from '../db/schema.js';
 
@@ -235,10 +235,108 @@ describe('temas e capas', () => {
       ['DELETE', `/api/topics/${id}`],
       ['PUT', `/api/topics/${id}/cover`],
       ['GET', `/api/topics/${id}/cover`],
+      ['POST', '/api/topics/reorder'],
     ];
     for (const [method, url] of calls) {
       const res = await t.app.inject({ method: method as 'GET', url });
       expect(res.statusCode, `${method} ${url}`).toBe(401);
     }
+  });
+});
+
+describe('ordem dos temas', () => {
+  let t: T;
+  let cookie: string;
+  beforeAll(async () => {
+    t = await createTestApp();
+  });
+  afterAll(async () => {
+    await t.app.close();
+  });
+  beforeEach(async () => {
+    await t.reset();
+    cookie = await t.login();
+  });
+
+  async function mk(name: string): Promise<string> {
+    const res = await t.app.inject({ method: 'POST', url: '/api/topics', headers: { cookie }, payload: { name } });
+    return res.json().id as string;
+  }
+  async function names(): Promise<string[]> {
+    const res = await t.app.inject({ method: 'GET', url: '/api/topics', headers: { cookie } });
+    return (res.json() as Array<{ name: string }>).map((x) => x.name);
+  }
+  const reorder = (topicIds: unknown) =>
+    t.app.inject({ method: 'POST', url: '/api/topics/reorder', headers: { cookie }, payload: { topicIds } });
+
+  it('novos temas entram no fim (mesmo fora da ordem alfabetica)', async () => {
+    await mk('Zebra');
+    await mk('Alfa');
+    await mk('Mango');
+    expect(await names()).toEqual(['Zebra', 'Alfa', 'Mango']);
+  });
+
+  it('empate de ordem desempata por nome', async () => {
+    await mk('B');
+    await mk('A');
+    await t.app.db.update(topics).set({ order: 0 });
+    expect(await names()).toEqual(['A', 'B']);
+  });
+
+  it('reorder completo', async () => {
+    const a = await mk('A');
+    const b = await mk('B');
+    const c = await mk('C');
+    const res = await reorder([c, a, b]);
+    expect(res.statusCode).toBe(200);
+    expect(await names()).toEqual(['C', 'A', 'B']);
+  });
+
+  it('reorder parcial renumera o resto depois, mantendo a ordem relativa', async () => {
+    const a = await mk('A');
+    await mk('B');
+    const c = await mk('C');
+    await mk('D');
+    const res = await reorder([c, a]);
+    expect(res.statusCode).toBe(200);
+    expect(await names()).toEqual(['C', 'A', 'B', 'D']);
+    const rows = await t.app.db.select().from(topics);
+    expect(rows.map((r) => r.order).sort((x, y) => x - y)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('id inexistente -> 422 e nada muda', async () => {
+    const a = await mk('A');
+    await mk('B');
+    const res = await reorder(['00000000-0000-4000-8000-000000000000', a]);
+    expect(res.statusCode).toBe(422);
+    expect(await names()).toEqual(['A', 'B']);
+  });
+
+  it('ids repetidos ou malformados -> 422', async () => {
+    const a = await mk('A');
+    expect((await reorder([a, a])).statusCode).toBe(422);
+    expect((await reorder(['nao-e-uuid'])).statusCode).toBe(422);
+    expect((await reorder('x')).statusCode).toBe(422);
+  });
+
+  it('falha no meio da renumeracao desfaz tudo (transacao)', async () => {
+    const a = await mk('A');
+    const b = await mk('B');
+    const c = await mk('C');
+    await t.app.db.update(topics).set({ order: 0 });
+    await t.app.db.update(topics).set({ order: 7 }).where(eq(topics.id, c));
+    await t.app.db.update(topics).set({ order: 1 }).where(eq(topics.id, a));
+    // índice único temporário força erro na 2a atualizacao
+    await t.app.db.execute(sql`create unique index topics_order_tmp on topics ("order") where "order" <> 0`);
+    try {
+      const res = await reorder([c, b, a]);
+      expect(res.statusCode).toBeGreaterThanOrEqual(500);
+    } finally {
+      await t.app.db.execute(sql`drop index if exists topics_order_tmp`);
+    }
+    const rows = await t.app.db.select().from(topics);
+    const byId = new Map(rows.map((r) => [r.id, r.order]));
+    // c chegou a ser movido para 0 antes do erro; tudo volta ao estado original
+    expect([byId.get(a), byId.get(b), byId.get(c)]).toEqual([1, 0, 7]);
   });
 });
