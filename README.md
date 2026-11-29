@@ -119,6 +119,18 @@ Isso monta a imagem do serviço `tts` (Piper, só CPU) e o sobe junto com o rest
 - **Privacidade.** O texto e o título nunca vão para os logs (só ids e contagens) e o serviço de voz não grava nada em disco nem acessa a rede.
 - **Problemas.** *"Serviço de voz não está no ar"*: `docker compose --profile tts ps` e `docker compose --profile tts logs tts` (precisa estar `healthy`; a primeira subida carrega as vozes em ~10 s). *Erro "o serviço de voz não respondeu"*: o serviço caiu no meio; suba de novo e use **Tentar de novo**. *Build falhou ao baixar*: sem internet no momento do build, rode de novo. *Disco*: a imagem e o cache do build crescem; `docker image ls` mostra o tamanho e `docker compose --profile tts down --rmi local` remove a imagem.
 
+## Trocar o áudio de um episódio
+
+Gerou o áudio de novo (ou corrigiu o arquivo)? Em vez de excluir o episódio, abra-o no painel e use **Trocar áudio…** (na caixa **Áudio**). Escolha o novo arquivo (mesmos formatos e limite de 2 GiB do envio normal) e confirme. O episódio continua o mesmo: **título, descrição, notas, tema, ordem e capa não mudam**, e ele mantém o estado (publicado continua publicado, rascunho continua rascunho; um episódio com erro vira rascunho).
+
+- **Progresso de escuta.** Por padrão é mantido: o app retoma de onde parou, e se a posição ficar no fim do áudio novo ele recomeça do início. Marque **Zerar o progresso de escuta** para apagá-lo.
+- **Celulares com o episódio baixado** passam a mostrar **Atualizar** (o app compara a versão do áudio) e o feed RSS já anuncia o arquivo novo. O arquivo antigo é apagado do servidor e não dá para desfazer.
+- **WAV e FLAC** passam pela conversão para m4a: o episódio fica *em conversão* (indisponível, inclusive no feed) e volta sozinho ao estado de antes quando termina. Enquanto converte, não dá para trocar de novo (o painel desliga o botão; a API responde 409).
+- **Arquivo inválido** (formato, conteúdo que não bate com a extensão): a troca é recusada e o episódio e o áudio atuais ficam intactos.
+- **Se a conexão cair no fim do envio**, o painel avisa que não conseguiu confirmar: confira a duração e o tamanho do episódio (a página já recarrega) antes de tentar de novo.
+- **Por dentro.** O áudio novo é montado em arquivo temporário e entra por `rename` atômico: quem está ouvindo o arquivo antigo termina de ouvi-lo. Banco e disco mudam juntos; uma queda no meio é desfeita na próxima partida da API (sobras `audio/<id>.<ext>.old` são conferidas pelo `audioVersion` e removidas ou devolvidas ao lugar).
+- **API.** `POST /api/uploads/:id/complete` com `{ "replaceEpisodeId": "<uuid>", "resetProgress": false }` (o `title` é ignorado). `404 episode_not_found` e `409 episode_busy` mantêm o upload para nova tentativa; `422` descarta o upload e nada muda.
+
 ## Instalar o app no celular
 
 - **iPhone (Safari):** abra o endereço do app, toque em **Compartilhar** e depois em **Adicionar à Tela de Início**. Abra pelo ícone criado.
