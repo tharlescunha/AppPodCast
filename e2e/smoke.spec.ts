@@ -86,6 +86,8 @@ test('painel: enviar e publicar; PWA: tocar, recarregar e retomar a posicao', as
   await pwa.goto('/');
   await expect(pwa.getByRole('heading', { name: 'AppPodCast' })).toBeVisible();
   await login(pwa);
+  // espera o login terminar (cookie gravado) antes de navegar, senao o goto aborta a requisicao
+  await expect(pwa.getByRole('navigation', { name: 'Principal' })).toBeVisible();
   await pwa.goto('/biblioteca');
   const play = pwa.getByRole('button', { name: `Reproduzir ${title}` });
   await expect(play).toBeVisible();
