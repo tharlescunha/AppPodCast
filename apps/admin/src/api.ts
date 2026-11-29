@@ -3,6 +3,7 @@ import type {
   EpisodeState,
   FeedSettingsDTO,
   ListenStatus,
+  ListeningStatsDTO,
   TopicDTO,
   TtsRequestInput,
   TtsStatusDTO,
@@ -167,3 +168,16 @@ export const regenerateFeed = () => request<FeedSettingsDTO>('/api/feed/regenera
 export const getTtsStatus = () => request<TtsStatusDTO>('/api/tts/status');
 export const createTtsEpisode = (input: TtsRequestInput) =>
   request<EpisodeDTO>('/api/tts', { method: 'POST', json: input });
+
+/** Estatísticas de escuta (a mesma rota do app); `tz` diz ao servidor qual é "hoje" neste navegador. */
+export function getListening(days: number): Promise<ListeningStatsDTO> {
+  let tz: string | undefined;
+  try {
+    tz = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    tz = undefined;
+  }
+  const qs = new URLSearchParams({ days: String(days) });
+  if (tz) qs.set('tz', tz);
+  return request<ListeningStatsDTO>(`/api/stats/listening?${qs.toString()}`);
+}
