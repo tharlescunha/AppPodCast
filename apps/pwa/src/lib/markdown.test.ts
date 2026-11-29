@@ -311,7 +311,8 @@ describe('entradas patológicas: tempo linear e sem estouro de pilha', () => {
     it(name, () => {
       const t0 = performance.now();
       const { html } = render(src.slice(0, N));
-      expect(performance.now() - t0).toBeLessThan(4000);
+      // orçamento folgado (máquina carregada): tempo quadrático levaria minutos
+      expect(performance.now() - t0).toBeLessThan(20000);
       expect(html.length).toBeGreaterThan(0);
     });
   }

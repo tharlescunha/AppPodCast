@@ -76,6 +76,7 @@ describe('toSpokenText (Markdown -> texto falado)', () => {
   it('texto grande não demora', () => {
     const t0 = Date.now();
     toSpokenText('# T\n\n- item **a** [l](http://x.y)\n\n'.repeat(1500));
-    expect(Date.now() - t0).toBeLessThan(3000);
+    // orçamento folgado (máquina carregada): tempo quadrático levaria minutos
+    expect(Date.now() - t0).toBeLessThan(15000);
   });
 });

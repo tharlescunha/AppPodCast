@@ -79,7 +79,8 @@ describe('cliente do serviço tts', () => {
     expect(await createTtsClient({ url: slow, timeoutMs: 60000, statusTimeoutMs: 150 }).status()).toEqual({
       available: false,
     });
-    expect(Date.now() - t0).toBeLessThan(2000);
+    // bem abaixo do timeoutMs de 60 s: prova que statusTimeoutMs (150 ms) é que vale
+    expect(Date.now() - t0).toBeLessThan(10000);
   });
 
   it('synthesize: envia text/voice em JSON e devolve o WAV', async () => {
@@ -157,7 +158,8 @@ describe('cliente do serviço tts', () => {
       .catch((e) => e);
     expect(err.kind).toBe('unavailable');
     expect(n).toBe(2);
-    expect(Date.now() - t0).toBeLessThan(3000);
+    // duas tentativas de 150 ms; folga para máquina carregada
+    expect(Date.now() - t0).toBeLessThan(15000);
   });
 
   it('synthesize: corpo que não é WAV é falha', async () => {

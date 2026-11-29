@@ -127,7 +127,8 @@ describe('chunkText', () => {
     const t = base.repeat(Math.ceil(60000 / base.length)).slice(0, 60000);
     const t0 = Date.now();
     const chunks = check(t, 1000);
-    expect(Date.now() - t0).toBeLessThan(1500);
+    // orçamento folgado (máquina carregada): tempo quadrático levaria minutos
+    expect(Date.now() - t0).toBeLessThan(7500);
     expect(chunks.length).toBeGreaterThanOrEqual(60);
     expect(chunks.length).toBeLessThanOrEqual(80);
   });

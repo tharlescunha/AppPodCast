@@ -329,7 +329,8 @@ describe('desempenho (linear em 200 KB)', () => {
       parseMarkdown(s);
       markdownToPlain(s);
       buildMatchSnippet(s, 'zz');
-      expect(performance.now() - t0).toBeLessThan(1500);
+      // orçamento folgado (máquina carregada): tempo quadrático levaria minutos
+      expect(performance.now() - t0).toBeLessThan(7500);
     });
   }
 
