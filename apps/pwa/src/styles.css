@@ -220,6 +220,9 @@ img {
 .sheet-option { width: 100%; min-height: 52px; padding: 0 4px; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; font-size: 16px; }
 .sheet-option:active { background: var(--surface-3); }
 .sheet-option.danger { color: var(--danger); }
+.sheet-option-two { display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 8px 4px; }
+.sheet-option:disabled { opacity: 0.45; cursor: default; }
+.sheet-option:disabled:active { background: transparent; }
 
 .offline-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -330,6 +333,7 @@ img {
   background: linear-gradient(var(--bg) 70%, rgba(11, 12, 16, 0));
 }
 .top-title { font-weight: 600; }
+.top-actions { display: flex; align-items: center; gap: 0; margin-left: auto; }
 .hero { display: flex; flex-direction: column; gap: 12px; padding-bottom: 8px; }
 .hero-cover { width: min(60vw, 240px); height: auto; align-self: center; border-radius: 16px; margin-bottom: 6px; font-size: 64px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); }
 .hero .desc { font-size: 15px; }
@@ -457,3 +461,10 @@ img {
 @media (prefers-reduced-motion: reduce) {
   .switch, .switch::before { transition: none; }
 }
+
+/* ---------- marcar tema inteiro ---------- */
+.bulk-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; background: var(--surface); border-radius: var(--radius); }
+.bulk-line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 15px; }
+.bulk-count { font-variant-numeric: tabular-nums; }
+.bulk-panel .progress { height: 6px; }
+.bulk-panel .btn { align-self: flex-start; }

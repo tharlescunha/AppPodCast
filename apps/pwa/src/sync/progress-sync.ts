@@ -540,6 +540,27 @@ export class ProgressSync {
     return resumePosition(this.state(episodeId).row, durationSeconds);
   }
 
+  /**
+   * Somente leitura: a cópia local (a mais recente que conhecemos, inclusive o que ainda está na
+   * fila offline) dos episódios pedidos. Usada pelas listas para mostrar o estado local por cima
+   * do DTO do servidor. Não altera nada; ids sem cópia local ficam de fora. Nunca lança.
+   */
+  async peek(ids: string[]): Promise<Map<string, ProgressDTO>> {
+    const out = new Map<string, ProgressDTO>();
+    await Promise.all(
+      ids.map(async (id) => {
+        try {
+          await this.load(id);
+          const row = this.state(id).row;
+          if (row) out.set(id, row);
+        } catch {
+          /* sem leitura local: a lista segue com os dados do servidor */
+        }
+      }),
+    );
+    return out;
+  }
+
   /** `durationSeconds` (se conhecida) vira a posição local, como o servidor faz em /complete. */
   markCompleted(episodeId: string, durationSeconds?: number | null): Promise<void> {
     return this.intent(episodeId, 'complete', durationSeconds);

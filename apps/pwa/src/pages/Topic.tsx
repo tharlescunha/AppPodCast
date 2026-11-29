@@ -1,16 +1,22 @@
+import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { listEpisodes, listTopics } from '../api';
 import { NO_TOPIC_DESCRIPTION, NO_TOPIC_NAME, NO_TOPIC_SLUG, apiTopicParam } from '../noTopic';
 import { AutoDownloadToggle } from '../components/AutoDownloadToggle';
 import { CoverImage } from '../components/CoverImage';
 import { EpisodeRow } from '../components/EpisodeRow';
-import { DownloadIcon, PlayIcon } from '../components/Icons';
+import { DownloadIcon, MoreIcon, PlayIcon } from '../components/Icons';
 import { EmptyState, ErrorState, RowsSkeleton } from '../components/States';
 import { TopBar } from '../components/TopBar';
+import { TopicActionsSheet } from '../components/TopicActionsSheet';
 import { formatBytes, formatDuration } from '../format';
 import { useLoad } from '../hooks';
 import { downloadsActions, downloadStateOf, useDownloads } from '../offline/downloadsStore';
+import { confirmText, progressText, shouldAnnounce, summaryText } from '../lib/bulkText';
 import { playEpisode } from '../player/playerStore';
+import { pendingTargets, type BulkAction } from '../sync/bulk';
+import { useBulkMark } from '../sync/useBulkMark';
+import { useLocalProgress } from '../sync/useLocalProgress';
 
 export function Topic() {
   const { id = '' } = useParams();
@@ -23,7 +29,14 @@ export function Topic() {
   const topic = noTopic
     ? { name: NO_TOPIC_NAME, description: NO_TOPIC_DESCRIPTION, coverUrl: null }
     : topics.data?.find((t) => t.id === id);
+  // a API já devolve a lista PUBLICADA inteira do tema (sem paginação): serve para o lote
   const items = eps.data;
+  // estado local (inclusive marcações offline pendentes) por cima do servidor, só para as linhas
+  const { view, refresh } = useLocalProgress(items);
+  const rows = view ?? items;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const bulk = useBulkMark(refresh, eps.reload);
+  const running = bulk.state.phase === 'running';
   const notFound = !noTopic && topics.data && !topic;
   const total = items?.reduce((s, e) => s + (e.durationSeconds ?? 0), 0) ?? 0;
 
@@ -42,13 +55,32 @@ export function Topic() {
     );
     if (ok) void downloadsActions.startMany(items);
   }
+  function markAll(action: BulkAction) {
+    setMenuOpen(false);
+    const targets = pendingTargets(rows ?? [], action);
+    if (targets.length === 0) return;
+    if (window.confirm(confirmText(targets.length, action))) void bulk.start(targets, action);
+  }
   function cancelAll() {
     (items ?? []).forEach((e) => downloadsActions.cancel(e.id));
   }
 
   return (
     <div className="page page-sub">
-      <TopBar />
+      <TopBar
+        actions={
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Mais ações"
+            aria-haspopup="dialog"
+            disabled={!rows || rows.length === 0 || running}
+            onClick={() => setMenuOpen(true)}
+          >
+            <MoreIcon />
+          </button>
+        }
+      />
       {notFound ? (
         <EmptyState title="Tema não encontrado">Ele pode ter sido removido.</EmptyState>
       ) : !noTopic && topics.error && !topics.data ? (
@@ -102,6 +134,7 @@ export function Topic() {
             {dl.supported && topic && (
               <AutoDownloadToggle topicId={id} episodes={items} downloadedCount={doneCount} />
             )}
+            {bulk.state.phase !== 'idle' && <BulkPanel bulk={bulk} />}
           </header>
 
           {eps.error && !items ? (
@@ -112,13 +145,65 @@ export function Topic() {
             <EmptyState title="Nenhum episódio neste tema">Ainda não há nada publicado aqui.</EmptyState>
           ) : (
             <ul className="ep-list">
-              {items.map((ep) => (
-                <EpisodeRow key={ep.id} ep={ep} onPlay={(e) => playEpisode(e, items)} />
+              {(rows ?? items).map((ep) => (
+                <EpisodeRow key={ep.id} ep={ep} onPlay={(e) => playEpisode(e, rows ?? items)} />
               ))}
             </ul>
           )}
         </>
       )}
+      {menuOpen && rows && (
+        <TopicActionsSheet
+          heardPending={pendingTargets(rows, 'heard').length}
+          unheardPending={pendingTargets(rows, 'unheard').length}
+          onPick={markAll}
+          onClose={() => setMenuOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function BulkPanel({ bulk }: { bulk: ReturnType<typeof useBulkMark> }) {
+  const st = bulk.state;
+  if (st.phase === 'idle') return null;
+  if (st.phase === 'running') {
+    const { processed, total } = st.progress;
+    const label = st.action === 'heard' ? 'Marcando como ouvidos' : 'Marcando como não ouvidos';
+    return (
+      <div className="bulk-panel" aria-busy="true">
+        <p className="bulk-line">
+          <span>{st.cancelling ? 'Cancelando...' : label}</span>
+          <b className="bulk-count">{progressText(processed, total)}</b>
+        </p>
+        <div
+          className="progress"
+          role="progressbar"
+          aria-label="Progresso da marcação"
+          aria-valuemin={0}
+          aria-valuemax={total}
+          aria-valuenow={processed}
+        >
+          <span style={{ width: `${(processed / total) * 100}%` }} />
+        </div>
+        {/* anuncia a cada 10 episódios e no fim, nunca a cada um */}
+        <p className="sr-only" aria-live="polite">
+          {processed > 0 && shouldAnnounce(processed, total) ? progressText(processed, total) : ''}
+        </p>
+        <button type="button" className="btn" disabled={st.cancelling} onClick={bulk.cancel}>
+          Cancelar
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="bulk-panel">
+      <p className={st.result.failed.length > 0 ? 'bulk-line form-error' : 'bulk-line'} role="status">
+        {summaryText(st.result)}
+      </p>
+      <button type="button" className="btn" onClick={bulk.dismiss}>
+        Fechar
+      </button>
     </div>
   );
 }

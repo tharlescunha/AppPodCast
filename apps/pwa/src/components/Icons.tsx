@@ -151,3 +151,16 @@ export const TrashIcon = () => (
     <path d="M6.5 7l.8 12.5h9.4L17.5 7" />
   </Svg>
 );
+export const MoreIcon = () => (
+  <Svg fill="currentColor" stroke="none">
+    <circle cx="12" cy="5.5" r="1.8" />
+    <circle cx="12" cy="12" r="1.8" />
+    <circle cx="12" cy="18.5" r="1.8" />
+  </Svg>
+);
+export const RefreshIcon = () => (
+  <Svg>
+    <path d="M20 12a8 8 0 1 1-2.6-5.9" />
+    <path d="M20 4.5v4.6h-4.6" />
+  </Svg>
+);

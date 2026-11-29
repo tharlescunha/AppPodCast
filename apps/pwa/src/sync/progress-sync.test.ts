@@ -937,4 +937,18 @@ describe('ProgressSync', () => {
       expect(() => stop()).not.toThrow();
     });
   });
+
+  describe('peek (leitura local para as listas)', () => {
+    it('devolve a cópia local de quem tem (inclusive ação offline pendente) e omite o resto; não grava nada', async () => {
+      const { server, sync, store } = setup();
+      server.control.offline = true;
+      await sync.markCompleted('e1', 600);
+      await sync.markUnheard('e2');
+      const rows = await sync.peek(['e1', 'e2', 'e3']);
+      expect([...rows.keys()].sort()).toEqual(['e1', 'e2']);
+      expect(rows.get('e1')).toMatchObject({ completed: true, positionSeconds: 600 });
+      expect(rows.get('e2')).toMatchObject({ completed: false, positionSeconds: 0 });
+      expect(await store.get('e3')).toBeNull();
+    });
+  });
 });
