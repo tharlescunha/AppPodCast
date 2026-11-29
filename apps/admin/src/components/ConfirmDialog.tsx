@@ -6,6 +6,8 @@ export function ConfirmDialog({
   confirmLabel,
   busy,
   busyLabel = 'Excluindo…',
+  confirmDisabled,
+  confirmClass = 'btn btn-danger',
   onConfirm,
   onCancel,
 }: {
@@ -15,6 +17,10 @@ export function ConfirmDialog({
   busy?: boolean;
   /** Texto do botão de confirmação enquanto `busy` (padrão: exclusão). */
   busyLabel?: string;
+  /** Mantém o botão de confirmação desligado (ex.: falta escolher o arquivo). */
+  confirmDisabled?: boolean;
+  /** Classe do botão de confirmação (padrão: perigo, para exclusões). */
+  confirmClass?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -40,7 +46,7 @@ export function ConfirmDialog({
           <button ref={cancelRef} className="btn" onClick={onCancel} disabled={busy}>
             Cancelar
           </button>
-          <button className="btn btn-danger" onClick={onConfirm} disabled={busy}>
+          <button className={confirmClass} onClick={onConfirm} disabled={busy || confirmDisabled}>
             {busy ? busyLabel : confirmLabel}
           </button>
         </div>

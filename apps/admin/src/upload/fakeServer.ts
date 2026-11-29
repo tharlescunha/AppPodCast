@@ -11,7 +11,10 @@ export interface Call {
 export interface FakeOptions {
   partSize?: number;
   /** Respostas forçadas por 'MÉTODO caminho' (cada chamada consome o primeiro item). */
-  failures?: Record<string, Array<number | 'network' | 'lost-504' | 'lost-network'>>;
+  failures?: Record<
+    string,
+    Array<number | 'network' | 'lost-504' | 'lost-network' | { status: number; error: string; message?: string }>
+  >;
   /** Partes já recebidas informadas pelo GET de status (sobrescreve o que foi enviado). */
   initialReceived?: number[];
   /** Segura as chamadas PUT até `release()`; útil para provar ordem/concorrência. */
@@ -64,6 +67,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const forced = failures[key]?.shift();
     if (forced === 'network') throw new TypeError('fetch failed');
     if (forced === 'lost-504' || forced === 'lost-network') lost = forced; // executa e perde a resposta
+    else if (typeof forced === 'object') return json(forced.status, { error: forced.error, message: forced.message });
     else if (forced !== undefined) return json(forced, { error: 'forced', message: `forçado ${forced}` });
 
     const ep = path.match(/^\/api\/episodes\/([^/]+)$/);

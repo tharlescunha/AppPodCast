@@ -30,9 +30,11 @@ export interface UploadSession {
   completeAmbiguous?: boolean;
 }
 
-function unconfirmedError(): UploadError {
+function unconfirmedError(replacing = false): UploadError {
   const e = new UploadError(
-    'Não foi possível confirmar a conclusão do envio. Confira a lista de episódios antes de reenviar.',
+    replacing
+      ? 'Não foi possível confirmar se o áudio foi trocado. Confira o episódio (duração e tamanho) antes de tentar de novo.'
+      : 'Não foi possível confirmar a conclusão do envio. Confira a lista de episódios antes de reenviar.',
     404,
   );
   e.unconfirmed = true;
@@ -54,6 +56,8 @@ export interface UploadHooks {
   resume?: UploadSession;
   /** Chamado assim que a sessão existe (nova ou retomada). */
   onSession?(session: UploadSession): void;
+  /** Troca o áudio de um episódio existente em vez de criar um novo (o `complete` leva estes campos). */
+  replace?: { episodeId: string; resetProgress: boolean };
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -86,6 +90,16 @@ async function errorFrom(res: Response, fallback: string): Promise<UploadError> 
   }
   if (res.status === 401) message = 'Sessão expirada. Entre novamente.';
   return new UploadError(message || `${fallback} (erro ${res.status}).`, res.status);
+}
+
+/** Código `error` do corpo JSON da resposta (sem consumir o corpo), ou '' se não houver. */
+async function errorCodeOf(res: Response): Promise<string> {
+  try {
+    const data = (await res.clone().json()) as { error?: unknown };
+    return typeof data.error === 'string' ? data.error : '';
+  } catch {
+    return '';
+  }
 }
 
 const retryable = (status: number) => status >= 500 || status === 408 || status === 429;
@@ -121,7 +135,7 @@ export async function uploadFile(file: File, deps: UploadDeps, hooks: UploadHook
         session = hooks.resume;
         received = new Set(((await res.json()) as { receivedParts: number[] }).receivedParts);
       } else if (res.status === 404 || res.status === 410) {
-        if (hooks.resume.completeAmbiguous) throw unconfirmedError();
+        if (hooks.resume.completeAmbiguous) throw unconfirmedError(!!hooks.replace);
       } else {
         throw await errorFrom(res, 'Não foi possível consultar o envio');
       }
@@ -222,7 +236,13 @@ export async function uploadFile(file: File, deps: UploadDeps, hooks: UploadHook
         res = await send(`/api/uploads/${uploadId}/complete`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(hooks.title ? { title: hooks.title } : {}),
+          body: JSON.stringify(
+            hooks.replace
+              ? { replaceEpisodeId: hooks.replace.episodeId, resetProgress: hooks.replace.resetProgress }
+              : hooks.title
+                ? { title: hooks.title }
+                : {},
+          ),
         });
       } catch (e) {
         if (isAbortError(e)) throw e;
@@ -234,11 +254,12 @@ export async function uploadFile(file: File, deps: UploadDeps, hooks: UploadHook
           hooks.onProgress(total, total);
           return (await res.json()) as EpisodeDTO;
         }
-        if (res.status === 404 && ambiguous) {
+        const code = res.status === 404 || res.status === 409 ? await errorCodeOf(res) : '';
+        if (res.status === 404 && ambiguous && code !== 'episode_not_found') {
           hooks.onSession?.({ uploadId, partSize, completeAmbiguous: true });
-          throw unconfirmedError();
+          throw unconfirmedError(!!hooks.replace);
         }
-        if (res.status === 409 && !reconciled) {
+        if (res.status === 409 && !reconciled && code !== 'episode_busy') {
           // faltam partes no servidor: reenvia só o que falta e conclui de novo
           reconciled = true;
           const st = await send(`/api/uploads/${uploadId}`);
@@ -249,6 +270,14 @@ export async function uploadFile(file: File, deps: UploadDeps, hooks: UploadHook
         }
         failure = await errorFrom(res, 'Não foi possível concluir o envio');
         if (res.status >= 500) ambiguous = true;
+        if (code === 'episode_busy' || code === 'episode_not_found') {
+          // o episódio não aceita a troca agora: o envio não serve mais, libera o espaço no servidor
+          await deps
+            .fetch(`/api/uploads/${uploadId}`, { method: 'DELETE', credentials: 'same-origin' })
+            .then((r) => r.body?.cancel())
+            .catch(() => undefined);
+          throw failure;
+        }
         if (![502, 503, 504].includes(res.status)) {
           if (ambiguous) hooks.onSession?.({ uploadId, partSize, completeAmbiguous: true });
           throw failure;

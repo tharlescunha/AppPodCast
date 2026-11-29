@@ -293,3 +293,10 @@ textarea { resize: vertical; line-height: 1.5; }
 @keyframes tts-slide { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
 @media (prefers-reduced-motion: reduce) { .progress-indeterminate { animation: none; width: 100%; opacity: 0.5; } }
 .tts-form select, .tts-form input, .tts-form .btn, .tts-page .btn { min-height: 44px; }
+
+/* trocar áudio */
+.replace-body { display: grid; gap: 12px; }
+.replace-body ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.replace-check { display: flex; align-items: center; gap: 10px; color: var(--text); cursor: pointer; min-height: 44px; }
+.replace-check input { width: 20px; height: 20px; accent-color: var(--accent); }
+.replace-file { display: grid; gap: 6px; color: var(--text); }

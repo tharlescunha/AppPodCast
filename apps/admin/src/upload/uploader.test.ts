@@ -222,6 +222,88 @@ describe('uploadFile', () => {
     expect(ep.id).toBe('ep-up1');
   });
 
+  describe('troca de áudio de um episódio existente', () => {
+    const deps = (srv: ReturnType<typeof createFakeServer>) => ({ fetch: srv.fetch, sleep: noSleep });
+    const completeJson = (srv: ReturnType<typeof createFakeServer>) =>
+      srv.calls.find((c) => c.path.endsWith('/complete'))!.json;
+
+    it('o complete leva replaceEpisodeId e resetProgress (e não leva o título)', async () => {
+      const srv = createFakeServer({ partSize: 4 });
+      await uploadFile(fileOf('novo.mp3', 8), deps(srv), {
+        onProgress: noop,
+        title: 'ignorado',
+        replace: { episodeId: 'ep-9', resetProgress: true },
+      });
+      expect(completeJson(srv)).toEqual({ replaceEpisodeId: 'ep-9', resetProgress: true });
+      const keep = createFakeServer({ partSize: 4 });
+      await uploadFile(fileOf('novo.mp3', 4), deps(keep), {
+        onProgress: noop,
+        replace: { episodeId: 'ep-9', resetProgress: false },
+      });
+      expect(completeJson(keep)).toEqual({ replaceEpisodeId: 'ep-9', resetProgress: false });
+    });
+
+    it('sem a opção replace o complete continua igual ao de antes', async () => {
+      const srv = createFakeServer({ partSize: 4 });
+      await uploadFile(fileOf('novo.mp3', 4), deps(srv), { onProgress: noop });
+      expect(completeJson(srv)).toEqual({});
+    });
+
+    it('409 episode_busy: não reenvia partes, mostra a mensagem do servidor e libera o upload', async () => {
+      const srv = createFakeServer({
+        partSize: 4,
+        failures: {
+          'POST /api/uploads/:id/complete': [
+            { status: 409, error: 'episode_busy', message: 'O episódio está em conversão.' },
+          ],
+        },
+      });
+      const err = await uploadFile(fileOf('novo.mp3', 8), deps(srv), {
+        onProgress: noop,
+        replace: { episodeId: 'ep-9', resetProgress: false },
+      }).catch((e) => e);
+      expect(err).toBeInstanceOf(UploadError);
+      expect(err.status).toBe(409);
+      expect(err.unconfirmed).toBe(false);
+      expect(err.message).toBe('O episódio está em conversão.');
+      expect(srv.count('POST', '/api/uploads/up1/complete')).toBe(1);
+      expect(srv.puts()).toHaveLength(2);
+      expect(srv.count('DELETE', '/api/uploads/up1')).toBe(1);
+    });
+
+    it('404 episode_not_found: erro direto, sem "não confirmado"', async () => {
+      const srv = createFakeServer({
+        partSize: 4,
+        failures: {
+          'POST /api/uploads/:id/complete': [
+            { status: 404, error: 'episode_not_found', message: 'O episódio não existe mais.' },
+          ],
+        },
+      });
+      const err = await uploadFile(fileOf('novo.mp3', 4), deps(srv), {
+        onProgress: noop,
+        replace: { episodeId: 'ep-9', resetProgress: false },
+      }).catch((e) => e);
+      expect(err.status).toBe(404);
+      expect(err.unconfirmed).toBe(false);
+      expect(err.message).toBe('O episódio não existe mais.');
+    });
+
+    it('resposta perdida: "não confirmado" com a mensagem de conferir o episódio', async () => {
+      const srv = createFakeServer({
+        partSize: 4,
+        failures: { 'POST /api/uploads/:id/complete': ['lost-504'] },
+      });
+      const err = await uploadFile(fileOf('novo.mp3', 8), deps(srv), {
+        onProgress: noop,
+        replace: { episodeId: 'ep-9', resetProgress: false },
+      }).catch((e) => e);
+      expect(err.unconfirmed).toBe(true);
+      expect(err.message).toMatch(/Confira o episódio/);
+      expect(err.message).not.toMatch(/lista de episódios/);
+    });
+  });
+
   describe('conclusão com resposta perdida', () => {
     const deps = (srv: ReturnType<typeof createFakeServer>) => ({ fetch: srv.fetch, sleep: noSleep });
 

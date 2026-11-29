@@ -14,6 +14,7 @@ import {
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CoverImage } from '../components/CoverImage';
 import { MarkdownField } from '../components/MarkdownField';
+import { ReplaceAudio } from '../components/ReplaceAudio';
 import { StatusBadge } from '../components/StatusBadge';
 import { formatBytes, formatDuration } from '../format';
 
@@ -203,6 +204,15 @@ export function EpisodeEdit() {
             ) : (
               <p className="muted small">Disponível quando a conversão terminar.</p>
             )}
+            <ReplaceAudio
+              episode={ep}
+              disabled={busy}
+              onReplaced={(fresh, done) => {
+                setEp(fresh);
+                setFieldErrors({});
+                setMessage(done ? { kind: 'ok', text: 'Áudio trocado.' } : null);
+              }}
+            />
             <dl className="meta">
               <dt>Duração</dt><dd>{formatDuration(ep.durationSeconds)}</dd>
               <dt>Tamanho</dt><dd>{ep.sizeBytes ? formatBytes(ep.sizeBytes) : '—'}</dd>
