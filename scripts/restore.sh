@@ -76,10 +76,27 @@ echo '- garantindo o postgres no ar...'
 $DC up -d --wait postgres >/dev/null || die_stopped 'postgres nao subiu'
 
 echo '- restaurando o banco...'
+# O dump (pg_dump --clean --if-exists) so apaga o que ELE conhece. Um backup feito antes de uma
+# migracao que acrescenta uma chave estrangeira (ex.: tts_jobs -> episodes, migracao 0003) nao
+# menciona essa tabela, e o Postgres recusaria o DROP de episodes. Por isso, NA MESMA transacao
+# e antes do dump, o schema inteiro e recriado. As tabelas, o extension unaccent e o diario de
+# migracoes (schema drizzle) vem do proprio dump; a API reaplica no start as migracoes que o
+# backup nao tinha (todas idempotentes). Recriar `public` como o postgres:16 entrega:
+# dono pg_database_owner, USAGE para todos.
+RESET_SQL=$(cat <<'SQL'
+DROP SCHEMA IF EXISTS drizzle CASCADE;
+DROP SCHEMA IF EXISTS public CASCADE;
+CREATE SCHEMA public AUTHORIZATION pg_database_owner;
+COMMENT ON SCHEMA public IS 'standard public schema';
+GRANT USAGE ON SCHEMA public TO PUBLIC;
+SQL
+)
+db_input() {
+  echo "$RESET_SQL"
+  gzip -dc "$SRC/db.sql.gz"
+}
 # shellcheck disable=SC2086
-gzip -dc "$SRC/db.sql.gz" | $DC exec -T postgres psql -U podcast -d podcast -q \
-  -v ON_ERROR_STOP=1 --single-transaction -f - >/dev/null \
-  || die_stopped 'falha ao restaurar o banco (a restauracao do banco e uma transacao unica: nada do banco foi alterado; a midia ainda nao foi tocada)'
+db_input | $DC exec -T postgres psql -U podcast -d podcast -q -v ON_ERROR_STOP=1 --single-transaction -f - >/dev/null || die_stopped 'falha ao restaurar o banco (a restauracao do banco e uma transacao unica, inclusive a recriacao do schema: nada do banco foi alterado; a midia ainda nao foi tocada)'
 
 echo '- restaurando a midia...'
 # shellcheck disable=SC2086
@@ -94,3 +111,6 @@ $DC up -d --wait >/dev/null || die_stopped 'a stack nao ficou saudavel; veja: do
 echo
 echo "OK: restauracao concluida a partir de $SRC"
 echo '    banco e midia restaurados; stack no ar e saudavel.'
+echo
+echo 'ATENCAO: o backup guarda o endereco secreto do feed RSS. Se alguma vez voce revogou ou vazou esse'
+echo 'endereco, o restore trouxe o antigo de volta: abra Ajustes e clique em "Gerar novo endereco".'

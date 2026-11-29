@@ -146,25 +146,78 @@ bash "$ROOT/scripts/restore.sh" --yes "$BDIR" > "$TMPD/restore.log" 2>&1 || { ca
 tail -2 "$TMPD/restore.log"
 wait_health
 
-login
-ok 'login com as mesmas credenciais apos restaurar'
+check_roundtrip() {
+  login
+  ok 'login com as mesmas credenciais apos restaurar'
 
-expect 200 'tema' GET "$BASE/api/topics?includeDrafts=true" -H "Cookie: $COOKIE"
-grep -q "\"id\":\"$TOPIC_ID\"" "$TMPD/body" && grep -q 'Tema de backup' "$TMPD/body" || fail "tema nao voltou: $(head -c 300 "$TMPD/body")"
-ok 'tema restaurado'
+  expect 200 'tema' GET "$BASE/api/topics?includeDrafts=true" -H "Cookie: $COOKIE"
+  grep -q "\"id\":\"$TOPIC_ID\"" "$TMPD/body" && grep -q 'Tema de backup' "$TMPD/body" || fail "tema nao voltou: $(head -c 300 "$TMPD/body")"
+  ok 'tema restaurado'
 
-expect 200 'episodio' GET "$BASE/api/episodes/$EP_ID" -H "Cookie: $COOKIE"
-grep -q "\"title\":\"$TITLE\"" "$TMPD/body" || fail "titulo diferente: $(head -c 300 "$TMPD/body")"
-grep -q '"state":"published"' "$TMPD/body" || fail 'episodio nao esta publicado'
-grep -q "\"topicId\":\"$TOPIC_ID\"" "$TMPD/body" || fail 'episodio fora do tema'
-ok 'episodio restaurado (mesmo id, titulo, publicado, no tema)'
+  expect 200 'episodio' GET "$BASE/api/episodes/$EP_ID" -H "Cookie: $COOKIE"
+  grep -q "\"title\":\"$TITLE\"" "$TMPD/body" || fail "titulo diferente: $(head -c 300 "$TMPD/body")"
+  grep -q '"state":"published"' "$TMPD/body" || fail 'episodio nao esta publicado'
+  grep -q "\"topicId\":\"$TOPIC_ID\"" "$TMPD/body" || fail 'episodio fora do tema'
+  ok 'episodio restaurado (mesmo id, titulo, publicado, no tema)'
 
-expect 200 'audio apos restaurar' GET "$BASE/api/episodes/$EP_ID/audio" -H "Cookie: $COOKIE"
-[ "$(sha256_of "$TMPD/body")" = "$AUDIO_SHA" ] || fail 'sha256 do audio mudou apos restaurar'
-ok "audio restaurado byte a byte (sha256 igual, $AUDIO_SIZE bytes)"
+  expect 200 'audio apos restaurar' GET "$BASE/api/episodes/$EP_ID/audio" -H "Cookie: $COOKIE"
+  [ "$(sha256_of "$TMPD/body")" = "$AUDIO_SHA" ] || fail 'sha256 do audio mudou apos restaurar'
+  ok "audio restaurado byte a byte (sha256 igual, $AUDIO_SIZE bytes)"
 
-expect 200 'progresso' GET "$BASE/api/progress" -H "Cookie: $COOKIE"
-grep -q "\"episodeId\":\"$EP_ID\"" "$TMPD/body" || fail "progresso nao voltou: $(head -c 300 "$TMPD/body")"
-ok 'progresso de escuta restaurado'
+  expect 200 'progresso' GET "$BASE/api/progress" -H "Cookie: $COOKIE"
+  grep -q "\"episodeId\":\"$EP_ID\"" "$TMPD/body" || fail "progresso nao voltou: $(head -c 300 "$TMPD/body")"
+  ok 'progresso de escuta restaurado'
+}
+
+check_roundtrip
+
+# --- CROSS-VERSION: backup de um schema ANTIGO restaurado sobre o schema ATUAL ---
+# Um dump feito antes das migracoes 0002 (feed_settings) e 0003 (tts_jobs, com FK para episodes)
+# nao menciona essas tabelas. O restore deve recriar o schema na mesma transacao e a API deve
+# reaplicar as migracoes que faltam no start.
+psqlc() { dc exec -T postgres psql -U podcast -d podcast -tA -v ON_ERROR_STOP=1 "$@"; }
+tables_present() { psqlc -c "select count(*) from pg_tables where schemaname='public' and tablename in ('tts_jobs','feed_settings')" | tr -d '\r '; }
+journal_rows() { psqlc -c 'select count(*) from drizzle.__drizzle_migrations' | tr -d '\r '; }
+
+FULL_ROWS=$(journal_rows)
+[ "$FULL_ROWS" -ge 4 ] || fail "diario de migracoes com poucas linhas ($FULL_ROWS)"
+[ "$(tables_present)" = 2 ] || fail 'schema atual deveria ter tts_jobs e feed_settings'
+# volta o banco a como era na fase 1: sem as duas tabelas e sem as duas ultimas migracoes no diario
+psqlc -c 'DROP TABLE tts_jobs; DROP TABLE feed_settings; DELETE FROM drizzle.__drizzle_migrations WHERE id IN (SELECT id FROM drizzle.__drizzle_migrations ORDER BY id DESC LIMIT 2)' >/dev/null \
+  || fail 'nao consegui simular o schema antigo'
+[ "$(tables_present)" = 0 ] || fail 'schema antigo ainda tem tts_jobs/feed_settings'
+[ "$(journal_rows)" = "$((FULL_ROWS - 2))" ] || fail 'diario nao perdeu as 2 migracoes'
+BKP_OLD="$TMPD/backups-old"
+bash "$ROOT/scripts/backup.sh" "$BKP_OLD" > "$TMPD/backup-old.log" 2>&1 || { cat "$TMPD/backup-old.log" >&2; fail 'backup.sh (schema antigo) falhou'; }
+BDIR_OLD=$(find "$BKP_OLD" -mindepth 1 -maxdepth 1 -type d -name 'appodcast-*' | head -1)
+[ -n "$BDIR_OLD" ] || fail 'backup antigo nao criado'
+if gzip -dc "$BDIR_OLD/db.sql.gz" | grep -q -e 'tts_jobs' -e 'feed_settings'; then fail 'o dump antigo nao deveria conhecer tts_jobs/feed_settings'; fi
+ok 'backup de schema antigo criado (sem tts_jobs/feed_settings, diario com 2 migracoes a menos)'
+
+# volta ao schema atual: reiniciar a API roda o migrador
+dc restart api >/dev/null 2>&1 || fail 'reiniciar a api'
+wait_health
+[ "$(tables_present)" = 2 ] || fail 'o migrador nao recriou tts_jobs/feed_settings ao reiniciar a api'
+[ "$(journal_rows)" = "$FULL_ROWS" ] || fail 'diario nao voltou ao tamanho cheio'
+ok 'schema atual de volta (migrador reaplicou 0002/0003)'
+
+# controle negativo: SEM recriar o schema, o dump antigo falha neste banco e a transacao desfaz tudo
+if gzip -dc "$BDIR_OLD/db.sql.gz" | dc exec -T postgres psql -U podcast -d podcast -q -v ON_ERROR_STOP=1 --single-transaction -f - > "$TMPD/neg.out" 2>&1; then
+  fail 'controle negativo: o dump antigo restaurou sem recriar o schema (cenario nao reproduzido)'
+fi
+grep -q 'cannot drop .*episodes' "$TMPD/neg.out" || fail "controle negativo: erro inesperado: $(head -c 300 "$TMPD/neg.out")"
+[ "$(tables_present)" = 2 ] || fail 'controle negativo: a transacao nao desfez (tabelas sumiram)'
+ok 'controle negativo: dump antigo sem recriar o schema e recusado pelo Postgres (nada muda)'
+
+# restore.sh de verdade
+bash "$ROOT/scripts/restore.sh" --yes "$BDIR_OLD" > "$TMPD/restore-old.log" 2>&1 || { cat "$TMPD/restore-old.log" >&2; fail 'restore.sh do backup antigo falhou'; }
+grep -q 'Gerar novo endereco' "$TMPD/restore-old.log" || fail 'restore.sh nao lembrou de gerar novo endereco do feed'
+wait_health
+[ "$(tables_present)" = 2 ] || fail 'apos restaurar o backup antigo, a api nao recriou tts_jobs/feed_settings'
+[ "$(journal_rows)" = "$FULL_ROWS" ] || fail 'diario de migracoes incompleto apos restaurar o backup antigo'
+ok 'backup antigo restaurado; a API reaplicou 0002/0003 (\dt: tts_jobs e feed_settings de volta)'
+check_roundtrip
+expect 200 'feed settings (tabela recriada)' GET "$BASE/api/feed/settings" -H "Cookie: $COOKIE"
+ok 'cross-version: episodio, audio e progresso intactos e o feed funciona'
 
 echo 'TODOS OS CHECKS PASSARAM'
