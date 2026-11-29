@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { rm, writeFile } from 'node:fs/promises';
+import { rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { XMLParser } from 'fast-xml-parser';
 import { eq } from 'drizzle-orm';
 import sharp from 'sharp';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { makeCoverPath, saveCover } from '../covers/images.js';
+import { feedCoverFile, makeCoverPath, saveCover } from '../covers/images.js';
 import { episodes, feedSettings, topics } from '../db/schema.js';
 import { createTestApp, insertEpisode } from '../test/helpers.js';
 import { assertWellFormed } from '../test/xml.js';
@@ -69,7 +69,8 @@ const snap = (r: Awaited<ReturnType<T['app']['inject']>>) => {
 };
 
 beforeAll(async () => {
-  t = await createTestApp();
+  // limite alto: os vários 404 de token errado destes testes não podem esgotar o orçamento do IP
+  t = await createTestApp({ feedRateLimitMax: 100_000 });
 });
 afterAll(async () => {
   await t.app.close();
@@ -180,7 +181,7 @@ describe('feed geral', () => {
     const ch = parser.parse(res.body).rss.channel;
     expect(ch.title).toBe('AppPodCast');
     expect(ch['itunes:type']).toBe('episodic');
-    expect(ch['itunes:image']['@_href']).toBe(`${BASE}/icons/icon-512.png`);
+    expect(ch['itunes:image']['@_href']).toBe(`${BASE}/feed/${token}/capa/default?size=1400&v=1`);
     expect(items(res.body)).toHaveLength(1);
   });
 
@@ -310,10 +311,10 @@ describe('feed por tema', () => {
     const withCover = await makeTopic('Com capa', 1);
     await giveCover('topic', withCover.id, '#336699');
     const a = parser.parse((await inject(`/feed/${token}/tema/${plain.id}.xml`)).body).rss.channel;
-    expect(a['itunes:image']['@_href']).toBe(`${BASE}/icons/icon-512.png`);
+    expect(a['itunes:image']['@_href']).toBe(`${BASE}/feed/${token}/capa/default?size=1400&v=1`);
     const b = parser.parse((await inject(`/feed/${token}/tema/${withCover.id}.xml`)).body).rss.channel;
     expect(b['itunes:image']['@_href']).toMatch(
-      new RegExp(`^${BASE}/feed/${token}/capa/topic/${withCover.id}\\?v=\\d+$`),
+      new RegExp(`^${BASE}/feed/${token}/capa/topic/${withCover.id}\\?size=1400&v=\\d+$`),
     );
   });
 });
@@ -372,8 +373,8 @@ describe('capas', () => {
     const inherits = await makeEpisode({ title: 'inherits', topicId: topic.id });
     await makeEpisode({ title: 'bare' });
     const by = Object.fromEntries(items((await feedXml(token)).body).map((i) => [i.title, i]));
-    expect(by.own['itunes:image']['@_href']).toContain(`/capa/episode/${own.id}?v=`);
-    expect(by.inherits['itunes:image']['@_href']).toMatch(new RegExp(`/capa/episode/${inherits.id}\\?v=t\\d+$`));
+    expect(by.own['itunes:image']['@_href']).toContain(`/capa/episode/${own.id}?size=1400&v=`);
+    expect(by.inherits['itunes:image']['@_href']).toMatch(new RegExp(`/capa/episode/${inherits.id}\\?size=1400&v=t\\d+$`));
     expect(by.bare['itunes:image']).toBeUndefined();
     // e a URL do XML realmente baixa a imagem
     const href = new URL(by.inherits['itunes:image']['@_href']);
@@ -574,7 +575,189 @@ describe('PUBLIC_BASE_URL configurada', () => {
     expect(body.urls.all.startsWith('https://podcast.seudominio.com/feed/')).toBe(true);
     const xml = (await t2.app.inject({ method: 'GET', url: new URL(body.urls.all).pathname, headers: { host: 'outro.com' } })).body;
     expect(xml).toContain('<link>https://podcast.seudominio.com</link>');
-    expect(xml).toContain('https://podcast.seudominio.com/icons/icon-512.png');
+    expect(xml).toContain('https://podcast.seudominio.com/feed/');
+    expect(xml).toContain('/capa/default?size=1400&amp;v=1');
     expect(xml).not.toContain('outro.com');
+  });
+});
+
+describe('capa 1400 (Apple Podcasts)', () => {
+  const jpegMeta = async (buf: Buffer) => {
+    const m = await sharp(buf).metadata();
+    return [m.format, m.width, m.height];
+  };
+  const q = (token: string, path: string, extra = '') => inject(`/feed/${token}/capa/${path}?size=1400${extra}`);
+  const versionIn = async (token: string, topicId: string) =>
+    /size=1400&amp;v=(\d+)/.exec((await inject(`/feed/${token}/tema/${topicId}.xml`)).body)![1];
+
+  it('tema: jpeg 1400x1400, Content-Length, Cache-Control revalidável, ETag forte, 304 e HEAD', async () => {
+    const token = await enable();
+    const topic = await makeTopic();
+    await giveCover('topic', topic.id, '#aa2233');
+    const res = await q(token, `topic/${topic.id}`);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('image/jpeg');
+    expect(res.headers['cache-control']).toBe('private, max-age=0, must-revalidate');
+    expect(res.headers['x-robots-tag']).toBe('noindex, nofollow');
+    expect(res.headers['referrer-policy']).toBe('no-referrer');
+    expect(Number(res.headers['content-length'])).toBe(res.rawPayload.length);
+    expect(res.rawPayload.length).toBeLessThan(1024 * 1024);
+    expect(await jpegMeta(res.rawPayload)).toEqual(['jpeg', 1400, 1400]);
+    const etag = res.headers.etag as string;
+    expect(etag).toMatch(/^"[0-9a-f]+"$/);
+    expect((await q(token, `topic/${topic.id}`, '&v=1')).headers.etag).toBe(etag);
+    expect((await inject(`/feed/${token}/capa/topic/${topic.id}?size=1400`, { 'if-none-match': etag })).statusCode).toBe(304);
+    const head = await inject(`/feed/${token}/capa/topic/${topic.id}?size=1400`, {}, 'HEAD');
+    expect(head.statusCode).toBe(200);
+    expect(head.headers['content-type']).toBe('image/jpeg');
+    expect(Number(head.headers['content-length'])).toBe(res.rawPayload.length);
+    // o ETag do 1400 difere do webp 512 da mesma capa
+    expect((await inject(`/feed/${token}/capa/topic/${topic.id}`)).headers.etag).not.toBe(etag);
+  });
+
+  it('capa antiga (só webp): gera no primeiro pedido e reaproveita o arquivo (mtime igual)', async () => {
+    const token = await enable();
+    const topic = await makeTopic();
+    await giveCover('topic', topic.id, '#123456');
+    const file = feedCoverFile(t.app.config.mediaDir, 'topic', topic.id);
+    await rm(file);
+    const a = await q(token, `topic/${topic.id}`);
+    expect(a.statusCode).toBe(200);
+    const m1 = (await stat(file)).mtimeMs;
+    await new Promise((r) => setTimeout(r, 15));
+    const b = await q(token, `topic/${topic.id}`);
+    expect(b.statusCode).toBe(200);
+    expect((await stat(file)).mtimeMs).toBe(m1);
+    expect(b.rawPayload.equals(a.rawPayload)).toBe(true);
+  });
+
+  it('episódio herda a capa do tema; a própria prevalece; sem capa 404; rascunho 404', async () => {
+    const token = await enable();
+    const topic = await makeTopic();
+    await giveCover('topic', topic.id, '#00ff00');
+    const own = await makeEpisode({ topicId: topic.id });
+    await giveCover('episode', own.id, '#ff0000');
+    const inherits = await makeEpisode({ topicId: topic.id });
+    const bare = await makeEpisode();
+    const draft = await makeEpisode({ topicId: topic.id, state: 'draft' });
+    const px = async (id: string) => {
+      const res = await q(token, `episode/${id}`);
+      expect(res.statusCode).toBe(200);
+      expect(await jpegMeta(res.rawPayload)).toEqual(['jpeg', 1400, 1400]);
+      const { data } = await sharp(res.rawPayload).raw().toBuffer({ resolveWithObject: true });
+      return [data[0]!, data[1]!, data[2]!];
+    };
+    expect((await px(own.id))[0]!).toBeGreaterThan(200);
+    expect((await px(inherits.id))[1]!).toBeGreaterThan(200);
+    expect((await q(token, `episode/${bare.id}`)).statusCode).toBe(404);
+    expect((await q(token, `episode/${draft.id}`)).statusCode).toBe(404);
+    expect((await q(token, `episode/${randomUUID()}`)).statusCode).toBe(404);
+    expect((await q(token, `outro/${own.id}`)).statusCode).toBe(404);
+  });
+
+  it('trocar a capa regenera o 1400 e muda o v= e o ETag', async () => {
+    const token = await enable();
+    const topic = await makeTopic();
+    await giveCover('topic', topic.id, '#ff0000');
+    const v1 = await versionIn(token, topic.id);
+    const r1 = await q(token, `topic/${topic.id}`);
+    await new Promise((r) => setTimeout(r, 5));
+    await giveCover('topic', topic.id, '#0000ff');
+    const v2 = await versionIn(token, topic.id);
+    const r2 = await q(token, `topic/${topic.id}`);
+    expect(v2).not.toBe(v1);
+    expect(r2.headers.etag).not.toBe(r1.headers.etag);
+    const { data } = await sharp(r2.rawPayload).raw().toBuffer({ resolveWithObject: true });
+    expect(data[2]!).toBeGreaterThan(200); // azul
+  });
+
+  it('size inválido ou repetido: 404 uniforme; 256/512/1024 continuam webp; ausente = 512', async () => {
+    const token = await enable();
+    const topic = await makeTopic();
+    await giveCover('topic', topic.id, '#ff0000');
+    const base = `/feed/${token}/capa/topic/${topic.id}`;
+    const bad = await inject(`${base}?size=999`);
+    expect(bad.statusCode).toBe(404);
+    expect(bad.json()).toEqual({ error: 'not_found' });
+    for (const s of ['size=abc', 'size=', 'size=1400&size=512', 'size=14000', 'size=-1400', 'size=1400.0', 'size=0x578']) {
+      expect((await inject(`${base}?${s}`)).statusCode).toBe(404);
+    }
+    for (const size of [256, 512, 1024]) {
+      const res = await inject(`${base}?size=${size}&v=1`);
+      expect(res.headers['content-type']).toBe('image/webp');
+      expect((await sharp(res.rawPayload).metadata()).width).toBe(size);
+    }
+    const noSize = await inject(base);
+    expect((await sharp(noSize.rawPayload).metadata()).width).toBe(512);
+    expect(noSize.headers.etag).toBe((await inject(`${base}?size=512`)).headers.etag);
+  });
+
+  it('token errado, feed desligado: 404 uniforme', async () => {
+    const token = await enable();
+    const topic = await makeTopic();
+    await giveCover('topic', topic.id, '#ff0000');
+    const wrongToken = 'x'.repeat(token.length);
+    const wrong = await q(wrongToken, `topic/${topic.id}`);
+    expect(wrong.statusCode).toBe(404);
+    expect(snap(wrong)).toEqual(snap(await q(token, `topic/${randomUUID()}`)));
+    expect((await inject(`/feed/${wrongToken}/capa/default?size=1400`)).statusCode).toBe(404);
+    await admin('PUT', '/api/feed/settings', { enabled: false });
+    expect((await q(token, `topic/${topic.id}`)).statusCode).toBe(404);
+    expect((await q(token, 'default')).statusCode).toBe(404);
+  });
+
+  it('capa padrão (sem capa nenhuma): jpeg 1400x1400 atrás do token, ETag/304/HEAD; só size=1400', async () => {
+    const token = await enable();
+    const res = await inject(`/feed/${token}/capa/default?size=1400&v=1`);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('image/jpeg');
+    expect(res.headers['cache-control']).toBe('private, max-age=0, must-revalidate');
+    expect(Number(res.headers['content-length'])).toBe(res.rawPayload.length);
+    expect(res.rawPayload.length).toBeLessThan(1024 * 1024);
+    expect(await jpegMeta(res.rawPayload)).toEqual(['jpeg', 1400, 1400]);
+    const etag = res.headers.etag as string;
+    expect((await inject(`/feed/${token}/capa/default?size=1400`, { 'if-none-match': etag })).statusCode).toBe(304);
+    expect((await inject(`/feed/${token}/capa/default?size=1400`, {}, 'HEAD')).statusCode).toBe(200);
+    for (const s of ['', '?size=512', '?size=999']) {
+      expect((await inject(`/feed/${token}/capa/default${s}`)).statusCode).toBe(404);
+    }
+  });
+
+  it('XML: itunes:image e <image> do canal e dos itens apontam o 1400 com & escapado; as URLs baixam', async () => {
+    const token = await enable();
+    const topic = await makeTopic();
+    await giveCover('topic', topic.id, '#00ff00');
+    const plainTopic = await makeTopic('Sem capa', 1);
+    await makeEpisode({ title: 'a', topicId: topic.id });
+    await makeEpisode({ title: 'b', topicId: plainTopic.id });
+    const urls = [`/feed/${token}/feed.xml`, `/feed/${token}/tema/${topic.id}.xml`, `/feed/${token}/tema/${plainTopic.id}.xml`];
+    for (const url of urls) {
+      const res = await inject(url);
+      assertWellFormed(res.body);
+      expect(res.body).toContain('size=1400&amp;v=');
+      expect(res.body).not.toMatch(/size=1400&(?!amp;)/);
+      expect(res.body).not.toContain('icon-512.png');
+      const ch = parser.parse(res.body).rss.channel;
+      expect(ch.image.url).toBe(ch['itunes:image']['@_href']);
+      const hrefs: string[] = [
+        ch['itunes:image']['@_href'],
+        ...items(res.body).flatMap((i) => (i['itunes:image'] ? [i['itunes:image']['@_href']] : [])),
+      ];
+      for (const h of hrefs) {
+        expect(h).toMatch(/\/feed\/[^/]+\/capa\/(topic\/[0-9a-f-]+|episode\/[0-9a-f-]+|default)\?size=1400&v=t?\d+$/);
+        const u = new URL(h);
+        const img = await inject(u.pathname + u.search);
+        expect(img.statusCode).toBe(200);
+        expect(await jpegMeta(img.rawPayload)).toEqual(['jpeg', 1400, 1400]);
+      }
+    }
+  });
+
+  it('cookie: as rotas de capa do painel continuam só 256/512/1024 webp', async () => {
+    const topic = await makeTopic();
+    await giveCover('topic', topic.id, '#ff0000');
+    const ok = await admin('GET', `/api/topics/${topic.id}/cover?size=1024`);
+    expect(ok.headers['content-type']).toBe('image/webp');
+    expect((await admin('GET', `/api/topics/${topic.id}/cover?size=1400`)).statusCode).toBe(422);
   });
 });

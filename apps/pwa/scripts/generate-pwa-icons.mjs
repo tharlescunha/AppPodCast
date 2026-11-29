@@ -50,3 +50,14 @@ for (const t of targets) {
   await writeFile(join(out, t.file), png);
   console.log(`icons/${t.file} (${t.size}x${t.size}, ${png.length} bytes)`);
 }
+
+// Capa padrão do feed RSS (Apple Podcasts pede jpeg quadrado de 1400 a 3000 px): fica na API,
+// que a serve atrás do token em /feed/<token>/capa/default?size=1400.
+const feedAssets = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'api', 'assets');
+await mkdir(feedAssets, { recursive: true });
+const feedJpg = await sharp(Buffer.from(svg({ rounded: false, scale: 0.86 })), { density: 384 })
+  .resize(1400, 1400)
+  .jpeg({ quality: 85, progressive: false })
+  .toBuffer();
+await writeFile(join(feedAssets, 'feed-default-1400.jpg'), feedJpg);
+console.log(`api/assets/feed-default-1400.jpg (1400x1400, ${feedJpg.length} bytes)`);
