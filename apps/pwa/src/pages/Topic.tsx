@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { listEpisodes, listTopics } from '../api';
 import { NO_TOPIC_DESCRIPTION, NO_TOPIC_NAME, NO_TOPIC_SLUG, apiTopicParam } from '../noTopic';
+import { RefreshButton } from '../components/RefreshButton';
 import { AutoDownloadToggle } from '../components/AutoDownloadToggle';
 import { CoverImage } from '../components/CoverImage';
 import { EpisodeRow } from '../components/EpisodeRow';
@@ -37,6 +38,15 @@ export function Topic() {
   const [menuOpen, setMenuOpen] = useState(false);
   const bulk = useBulkMark(refresh, eps.reload);
   const running = bulk.state.phase === 'running';
+  // "Atualizar" recarrega o tema e a lista; sem rede os dados antigos continuam na tela
+  const refreshLoad = {
+    loading: eps.loading || topics.loading,
+    error: eps.error ?? topics.error,
+    reload: () => {
+      eps.reload();
+      topics.reload();
+    },
+  };
   const notFound = !noTopic && topics.data && !topic;
   const total = items?.reduce((s, e) => s + (e.durationSeconds ?? 0), 0) ?? 0;
 
@@ -69,6 +79,8 @@ export function Topic() {
     <div className="page page-sub">
       <TopBar
         actions={
+          <>
+          <RefreshButton load={refreshLoad} />
           <button
             type="button"
             className="icon-btn"
@@ -79,6 +91,7 @@ export function Topic() {
           >
             <MoreIcon />
           </button>
+          </>
         }
       />
       {notFound ? (
@@ -87,6 +100,7 @@ export function Topic() {
         <ErrorState error={topics.error} onRetry={topics.reload} />
       ) : (
         <>
+          {bulk.state.phase !== 'idle' && <BulkPanel bulk={bulk} />}
           <header className="hero">
             {topic ? (
               <CoverImage url={topic.coverUrl} name={topic.name} className="hero-cover" hint={240} />
@@ -134,7 +148,6 @@ export function Topic() {
             {dl.supported && topic && (
               <AutoDownloadToggle topicId={id} episodes={items} downloadedCount={doneCount} />
             )}
-            {bulk.state.phase !== 'idle' && <BulkPanel bulk={bulk} />}
           </header>
 
           {eps.error && !items ? (

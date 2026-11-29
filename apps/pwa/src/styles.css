@@ -463,8 +463,34 @@ img {
 }
 
 /* ---------- marcar tema inteiro ---------- */
-.bulk-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; background: var(--surface); border-radius: var(--radius); }
+.bulk-panel { position: sticky; top: calc(52px + env(safe-area-inset-top)); z-index: 9; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); margin-bottom: 8px; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; background: var(--surface); border-radius: var(--radius); }
 .bulk-line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 15px; }
 .bulk-count { font-variant-numeric: tabular-nums; }
 .bulk-panel .progress { height: 6px; }
 .bulk-panel .btn { align-self: flex-start; }
+
+/* ---------- velocidade por tema ---------- */
+.speed-scope { display: flex; flex-direction: column; gap: 4px; }
+.scope-pill { align-self: flex-start; padding: 4px 12px; border-radius: 999px; background: var(--surface-3); font-size: 13px; }
+.scope-pill.topic { background: var(--accent); color: var(--accent-ink); }
+.speed-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.speed-opt {
+  min-height: 48px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text);
+  font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.speed-opt:active { background: var(--surface-3); }
+.speed-opt.active { border-color: var(--accent); color: var(--accent); }
+
+/* ---------- atualizar manual ---------- */
+.refresh-wrap { position: relative; display: inline-flex; }
+.refresh-btn.busy { opacity: 0.6; cursor: progress; }
+.refresh-btn.busy svg { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.refresh-note {
+  position: absolute; top: 100%; right: 0; z-index: 12; white-space: nowrap; pointer-events: none;
+  padding: 6px 12px; border-radius: 999px; background: var(--surface-3); color: var(--ok); font-size: 13px; font-weight: 600;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+.refresh-note.bad { color: var(--text); }
+.page-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.page-head-row > :first-child { min-width: 0; }

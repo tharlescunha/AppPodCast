@@ -2,10 +2,11 @@ import type { EpisodeDTO } from '@appodcast/shared';
 import { audioUrl, notifyUnauthorized } from '../api';
 import { resumePosition, type ProgressSync } from '../sync/progress-sync';
 import { PlayQueue, type RepeatMode } from './queue';
+import { SPEEDS, createRateStore, isAllowedRate, type RateStore } from './rates';
 import { createSleepTimer, type SleepTimer } from './sleep-timer';
 
 /** Velocidades oferecidas (ordem do botão que cicla). */
-export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export { SPEEDS };
 export const SEEK_SECONDS = 15;
 /** `prev()` reinicia o episódio se já passou disto; antes disso volta ao anterior. */
 export const PREV_RESTART_AFTER = 3;
@@ -63,11 +64,15 @@ export interface SleepState {
 }
 
 /** Estado que muda raramente (a posição fica em `getTick`, que muda ~4x por segundo). */
+/** De onde vem a velocidade atual: do tema do episódio ('topic') ou da global ('global'). */
+export type RateScope = 'topic' | 'global';
+
 export interface PlaybackState {
   episode: EpisodeDTO | null;
   paused: boolean;
   buffering: boolean;
   rate: number;
+  rateScope: RateScope;
   repeat: RepeatMode;
   /** mensagem (pt-BR) para o banner de erro; null = sem erro */
   error: string | null;
@@ -102,6 +107,7 @@ function sameState(a: PlaybackState, b: PlaybackState): boolean {
     a.paused === b.paused &&
     a.buffering === b.buffering &&
     a.rate === b.rate &&
+    a.rateScope === b.rateScope &&
     a.repeat === b.repeat &&
     a.error === b.error &&
     a.needsGesture === b.needsGesture &&
@@ -142,7 +148,12 @@ export class Player {
   private playSeq = 0;
   private waitingPlay = false;
 
+  /** Velocidade em uso (a do tema do episódio atual, se houver; senão a global). */
   private rate = 1;
+  /** Velocidade global (padrão dos temas sem velocidade própria). */
+  private globalRate = 1;
+  private rateScope: RateScope = 'global';
+  private readonly rates: RateStore;
   private repeat: RepeatMode = 'off';
   private error: string | null = null;
   private needsGesture = false;
@@ -169,8 +180,10 @@ export class Player {
       { now: opts.now, clearTimeoutFn: (id) => clearTimeout(id) },
     );
 
+    this.rates = createRateStore(this.storage);
     const savedRate = Number(this.read(RATE_KEY));
-    if ((SPEEDS as readonly number[]).includes(savedRate)) this.rate = savedRate;
+    if (isAllowedRate(savedRate)) this.globalRate = savedRate;
+    this.rate = this.globalRate;
     const savedRepeat = this.read(REPEAT_KEY);
     if (savedRepeat === 'off' || savedRepeat === 'episode' || savedRepeat === 'topic') this.repeat = savedRepeat;
     this.audio.defaultPlaybackRate = this.rate;
@@ -235,6 +248,7 @@ export class Player {
       paused: this.audio.paused,
       buffering: this.buffering,
       rate: this.rate,
+      rateScope: this.rateScope,
       repeat: this.repeat,
       error: this.error,
       needsGesture: this.needsGesture,
@@ -422,13 +436,52 @@ export class Player {
     this.publishTick();
   }
 
+  /**
+   * Muda a velocidade para o TEMA do episódio atual (a global e os outros temas não mudam).
+   * Sem episódio carregado, muda a global.
+   */
   setRate(rate: number): void {
-    if (!finitePositive(rate) || rate > 4) return;
+    if (!isAllowedRate(rate)) return;
+    if (this.ep) {
+      this.rates.set(this.ep.topicId, rate);
+      this.rateScope = 'topic';
+    } else {
+      this.globalRate = rate;
+      this.write(RATE_KEY, String(rate));
+      this.rateScope = 'global';
+    }
+    this.applyRate(rate);
+  }
+
+  /** "Usar em todos os temas": vira a velocidade global e apaga a entrada do tema atual. */
+  setRateForAll(rate: number): void {
+    if (!isAllowedRate(rate)) return;
+    this.globalRate = rate;
+    this.write(RATE_KEY, String(rate));
+    if (this.ep) this.rates.clear(this.ep.topicId);
+    this.rateScope = 'global';
+    this.applyRate(rate);
+  }
+
+  /** "Voltar ao padrão deste tema": apaga a entrada do tema atual e volta à velocidade global. */
+  clearTopicRate(): void {
+    if (this.ep) this.rates.clear(this.ep.topicId);
+    this.rateScope = 'global';
+    this.applyRate(this.globalRate);
+  }
+
+  private applyRate(rate: number): void {
     this.rate = rate;
     this.audio.defaultPlaybackRate = rate;
     this.audio.playbackRate = rate;
-    this.write(RATE_KEY, String(rate));
     this.publish();
+  }
+
+  /** Ao carregar um episódio: velocidade do tema dele se existir, senão a global. */
+  private chooseRate(ep: EpisodeDTO): void {
+    const own = this.rates.get(ep.topicId);
+    this.rate = own ?? this.globalRate;
+    this.rateScope = own !== undefined ? 'topic' : 'global';
   }
 
   cycleRate(): void {
@@ -539,6 +592,7 @@ export class Player {
     this.error = null;
     this.needsGesture = false;
     this.buffering = autoplay;
+    this.chooseRate(ep);
     a.defaultPlaybackRate = this.rate;
     a.src = this.urlFor(ep);
     a.playbackRate = this.rate; // um src novo volta o elemento ao padrão

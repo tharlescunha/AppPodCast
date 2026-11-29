@@ -1,6 +1,7 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { Link } from 'react-router-dom';
 import { home } from '../api';
+import { RefreshButton } from '../components/RefreshButton';
 import { CoverImage } from '../components/CoverImage';
 import { EpisodeRow, statusLabel } from '../components/EpisodeRow';
 import { ProgressBar } from '../components/ProgressBar';
@@ -54,9 +55,12 @@ export function Home() {
 
   return (
     <div className="page">
-      <header className="page-head">
-        <p className="muted">{greeting()}</p>
-        <h1 className="page-title">O que vamos ouvir?</h1>
+      <header className="page-head page-head-row">
+        <div>
+          <p className="muted">{greeting()}</p>
+          <h1 className="page-title">O que vamos ouvir?</h1>
+        </div>
+        <RefreshButton load={{ loading, error, reload }} />
       </header>
 
       {error && !data ? (

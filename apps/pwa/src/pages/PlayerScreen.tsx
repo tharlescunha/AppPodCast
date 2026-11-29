@@ -16,6 +16,7 @@ import {
 import { RoteiroSheet, useHistorySheet } from '../components/RoteiroSheet';
 import { SeekBar } from '../components/SeekBar';
 import { SleepSheet } from '../components/SleepSheet';
+import { SpeedSheet, rateText } from '../components/SpeedSheet';
 import { EmptyState } from '../components/States';
 import { formatClock } from '../format';
 import { SEEK_SECONDS } from '../player/player';
@@ -28,8 +29,6 @@ const REPEAT_LABEL: Record<RepeatMode, string> = {
   topic: 'Repetir tema',
 };
 const REPEAT_SHORT: Record<RepeatMode, string> = { off: 'Repetir', episode: 'Episódio', topic: 'Tema' };
-
-const rateText = (r: number) => `${r.toLocaleString('pt-BR')}×`;
 
 function SleepButton({ onOpen }: { onOpen: () => void }) {
   const { sleep } = usePlayback();
@@ -59,14 +58,15 @@ export function PlayerScreen() {
   const navigate = useNavigate();
   const st = usePlayback();
   const [sleepOpen, setSleepOpen] = useState(false);
+  const [speedOpen, setSpeedOpen] = useState(false);
   const roteiro = useHistorySheet();
-  const { episode, paused, buffering, rate, repeat, error, needsGesture, hasNext } = st;
+  const { episode, paused, buffering, rate, rateScope, repeat, error, needsGesture, hasNext } = st;
   const topicName = usePlayerTopicName(episode?.topicId);
   const hasEpisode = episode !== null;
 
   // Espaço alterna tocar/pausar; setas buscam ±15 s (quando o foco não está num botão/link).
   useEffect(() => {
-    if (!hasEpisode || sleepOpen || roteiro.open) return;
+    if (!hasEpisode || sleepOpen || speedOpen || roteiro.open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const interactive = (e.target as HTMLElement | null)?.closest('button, a, summary') != null;
@@ -80,7 +80,7 @@ export function PlayerScreen() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [hasEpisode, sleepOpen, roteiro.open]);
+  }, [hasEpisode, sleepOpen, speedOpen, roteiro.open]);
 
   const close = () => {
     const canGoBack = (window.history.state as { idx?: number } | null)?.idx;
@@ -195,11 +195,12 @@ export function PlayerScreen() {
           <button
             type="button"
             className={rate === 1 ? 'tool-btn' : 'tool-btn active'}
-            aria-label={`Velocidade ${rateText(rate)}. Toque para mudar`}
-            onClick={() => playerControls.cycleRate()}
+            aria-label={`Velocidade ${rateText(rate)}, ${rateScope === 'topic' ? 'só neste tema' : 'todos os temas'}. Toque para mudar`}
+            aria-haspopup="dialog"
+            onClick={() => setSpeedOpen(true)}
           >
             <b className="rate-text">{rateText(rate)}</b>
-            <span>Velocidade</span>
+            <span>{rateScope === 'topic' ? 'Neste tema' : 'Velocidade'}</span>
           </button>
           <button
             type="button"
@@ -224,6 +225,7 @@ export function PlayerScreen() {
       </div>
 
       {sleepOpen && <SleepSheet onClose={() => setSleepOpen(false)} />}
+      {speedOpen && <SpeedSheet onClose={() => setSpeedOpen(false)} />}
       {roteiro.open && <RoteiroSheet episode={episode} onClose={roteiro.hide} />}
     </div>
   );

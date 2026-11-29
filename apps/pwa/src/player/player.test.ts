@@ -806,7 +806,9 @@ describe('Player: velocidade e repetição persistidas', () => {
     c.player.setRate(1.5);
     expect(c.audio.playbackRate).toBe(1.5);
     expect(c.audio.defaultPlaybackRate).toBe(1.5);
-    expect(c.storage.map.get('appodcast.player.rate')).toBe('1.5');
+    // a mudança vale para o tema do episódio (t); a velocidade global não muda
+    expect(JSON.parse(c.storage.map.get('appodcast.player.rates')!)).toEqual({ t: 1.5 });
+    expect(c.storage.map.get('appodcast.player.rate')).toBeUndefined();
     await loaded(c);
     c.audio.finish();
     expect(c.audio.src).toBe('/a/b');
@@ -1023,5 +1025,144 @@ describe('Player: carregar pausado (reabrir no último episódio)', () => {
     await loaded(c);
     c.audio.emit('timeupdate');
     expect(c.sync.records).toEqual([['b', 0]]);
+  });
+});
+
+describe('Player: velocidade por tema', () => {
+  const RATES = 'appodcast.player.rates';
+  const epT = (id: string, topicId: string | null): EpisodeDTO =>
+    ({ id, title: `Ep ${id}`, topicId, order: 0, audioVersion: 'v1', durationSeconds: 600 }) as unknown as EpisodeDTO;
+  const qt = (items: EpisodeDTO[], repeat: 'off' | 'episode' | 'topic' = 'off') => new PlayQueue(items, items[0]!.id, repeat);
+
+  it('ao carregar usa a velocidade do tema se existir, senão a global', () => {
+    const storage = memoryStorage({ 'appodcast.player.rate': '1.25', [RATES]: JSON.stringify({ A: 1.75 }) });
+    const c = setup({ storage });
+    c.player.play(qt([epT('a', 'A')]));
+    expect(c.audio.playbackRate).toBe(1.75);
+    expect(c.audio.defaultPlaybackRate).toBe(1.75);
+    expect(c.player.getState().rate).toBe(1.75);
+    expect(c.player.getState().rateScope).toBe('topic');
+    c.player.play(qt([epT('b', 'B')]));
+    expect(c.audio.playbackRate).toBe(1.25);
+    expect(c.player.getState().rate).toBe(1.25);
+    expect(c.player.getState().rateScope).toBe('global');
+  });
+
+  it('episódio sem tema usa a velocidade de "Sem tema" (none)', () => {
+    const c = setup({ storage: memoryStorage({ [RATES]: JSON.stringify({ none: 0.75 }) }) });
+    c.player.play(qt([epT('a', null)]));
+    expect(c.audio.playbackRate).toBe(0.75);
+    expect(c.player.getState().rateScope).toBe('topic');
+  });
+
+  it('mudar a velocidade grava para o tema do episódio atual e NÃO mexe na global nem em outros temas', () => {
+    const c = setup({ storage: memoryStorage({ 'appodcast.player.rate': '1.25', [RATES]: JSON.stringify({ B: 2 }) }) });
+    c.player.play(qt([epT('a', 'A')]));
+    c.player.setRate(1.5);
+    expect(c.player.getState().rate).toBe(1.5);
+    expect(c.player.getState().rateScope).toBe('topic');
+    expect(JSON.parse(c.storage.map.get(RATES)!)).toEqual({ A: 1.5, B: 2 });
+    expect(c.storage.map.get('appodcast.player.rate')).toBe('1.25');
+  });
+
+  it('cycleRate também vale só para o tema', () => {
+    const c = setup();
+    c.player.play(qt([epT('a', 'A')]));
+    c.player.cycleRate(); // 1 -> 1,25
+    expect(JSON.parse(c.storage.map.get(RATES)!)).toEqual({ A: 1.25 });
+  });
+
+  it('auto-avanço para outro tema aplica a velocidade desse tema (e reaplica após o src novo)', async () => {
+    const storage = memoryStorage({ [RATES]: JSON.stringify({ A: 1.5, B: 0.75 }) });
+    const c = setup({ storage });
+    c.player.play(qt([epT('a', 'A'), epT('b', 'B'), epT('c', 'C')]));
+    expect(c.audio.playbackRate).toBe(1.5);
+    await loaded(c);
+    c.audio.finish();
+    expect(c.audio.src).toBe('/a/b');
+    expect(c.audio.playbackRate).toBe(0.75);
+    expect(c.player.getState().rate).toBe(0.75);
+    await loaded(c);
+    c.audio.finish();
+    expect(c.audio.src).toBe('/a/c');
+    expect(c.audio.playbackRate).toBe(1); // C não tem velocidade própria: volta à global
+    expect(c.player.getState().rateScope).toBe('global');
+  });
+
+  it('próximo/anterior manual também troca de velocidade ao mudar de tema', () => {
+    const c = setup({ storage: memoryStorage({ [RATES]: JSON.stringify({ B: 2 }) }) });
+    c.player.play(qt([epT('a', 'A'), epT('b', 'B')]));
+    expect(c.audio.playbackRate).toBe(1);
+    c.player.next();
+    expect(c.audio.playbackRate).toBe(2);
+    c.player.prev();
+    expect(c.audio.playbackRate).toBe(1);
+  });
+
+  it('"Usar em todos os temas": grava a global e limpa a entrada do tema atual', () => {
+    const c = setup({ storage: memoryStorage({ [RATES]: JSON.stringify({ A: 1.5, B: 2 }) }) });
+    c.player.play(qt([epT('a', 'A')]));
+    c.player.setRateForAll(1.25);
+    expect(c.player.getState().rate).toBe(1.25);
+    expect(c.player.getState().rateScope).toBe('global');
+    expect(c.storage.map.get('appodcast.player.rate')).toBe('1.25');
+    expect(JSON.parse(c.storage.map.get(RATES)!)).toEqual({ B: 2 });
+    expect(c.audio.playbackRate).toBe(1.25);
+    expect(c.audio.defaultPlaybackRate).toBe(1.25);
+  });
+
+  it('"Voltar ao padrão deste tema": limpa a entrada e volta à velocidade global', () => {
+    const c = setup({ storage: memoryStorage({ 'appodcast.player.rate': '1.25', [RATES]: JSON.stringify({ A: 1.75 }) }) });
+    c.player.play(qt([epT('a', 'A')]));
+    c.player.clearTopicRate();
+    expect(c.player.getState().rate).toBe(1.25);
+    expect(c.player.getState().rateScope).toBe('global');
+    expect(c.audio.playbackRate).toBe(1.25);
+    expect(JSON.parse(c.storage.map.get(RATES)!)).toEqual({});
+  });
+
+  it('sem episódio carregado, mudar a velocidade muda a global', () => {
+    const c = setup();
+    c.player.setRate(1.5);
+    expect(c.storage.map.get('appodcast.player.rate')).toBe('1.5');
+    expect(c.player.getState().rateScope).toBe('global');
+    c.player.play(qt([epT('a', 'A')]));
+    expect(c.audio.playbackRate).toBe(1.5);
+  });
+
+  it('valores inválidos são ignorados (setRate e entradas guardadas)', () => {
+    const c = setup({ storage: memoryStorage({ [RATES]: JSON.stringify({ A: 3, B: 'x' }) }) });
+    c.player.play(qt([epT('a', 'A')]));
+    expect(c.player.getState().rate).toBe(1);
+    expect(c.player.getState().rateScope).toBe('global');
+    for (const bad of [3, 0, -1, Number.NaN, 1.3]) {
+      c.player.setRate(bad);
+      c.player.setRateForAll(bad);
+    }
+    expect(c.player.getState().rate).toBe(1);
+    expect(c.audio.playbackRate).toBe(1);
+    expect(c.storage.map.get('appodcast.player.rate')).toBeUndefined();
+  });
+
+  it('storage que lança: a velocidade do tema vale na sessão (memória) e nada quebra', () => {
+    const throwing = {
+      getItem: () => {
+        throw new Error('no');
+      },
+      setItem: () => {
+        throw new Error('no');
+      },
+    };
+    const audio = new FakeAudio();
+    const player = new Player({ audio, sync: new FakeSync(), storage: throwing, urlFor: (e) => e.id });
+    player.play(qt([epT('a', 'A'), epT('b', 'B')]));
+    expect(() => player.setRate(1.5)).not.toThrow();
+    expect(player.getState().rate).toBe(1.5);
+    player.next();
+    expect(player.getState().rate).toBe(1);
+    player.prev();
+    expect(player.getState().rate).toBe(1.5);
+    expect(() => player.setRateForAll(1.25)).not.toThrow();
+    expect(() => player.clearTopicRate()).not.toThrow();
   });
 });

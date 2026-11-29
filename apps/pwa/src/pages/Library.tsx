@@ -2,6 +2,7 @@ import type { ListenStatus } from '@appodcast/shared';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { home, listEpisodes } from '../api';
+import { RefreshButton } from '../components/RefreshButton';
 import { EpisodeRow } from '../components/EpisodeRow';
 import { SearchIcon } from '../components/Icons';
 import { EmptyState, ErrorState, RowsSkeleton } from '../components/States';
@@ -36,6 +37,15 @@ export function Library() {
   const noTopicOption = showNoTopic(meta.data?.noTopicCount) || topicFilter === 'none';
 
   const items = list.data;
+  // "Atualizar" recarrega a lista (com o filtro atual) e os nomes dos temas
+  const refreshLoad = {
+    loading: list.loading || meta.loading,
+    error: list.error ?? meta.error,
+    reload: () => {
+      list.reload();
+      meta.reload();
+    },
+  };
   const searching = q !== '' || status !== undefined || topicFilter !== undefined;
 
   function setFilter(next: { status?: ListenStatus; tema?: boolean }) {
@@ -47,8 +57,9 @@ export function Library() {
 
   return (
     <div className="page">
-      <header className="page-head">
+      <header className="page-head page-head-row">
         <h1 className="page-title">Biblioteca</h1>
+        <RefreshButton load={refreshLoad} />
       </header>
 
       <div className="search">
