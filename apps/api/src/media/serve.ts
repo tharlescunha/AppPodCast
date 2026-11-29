@@ -1,5 +1,4 @@
-import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -83,14 +82,30 @@ export async function serveFile(
   const file = resolveInsideMedia(o.mediaDir, o.relPath);
   if (!file) return o.notFound();
 
+  // abre o arquivo UMA vez: tamanho, Content-Range e bytes saem do mesmo descritor, então uma troca
+  // por rename no meio da requisição nunca mistura o Content-Length de um arquivo com o corpo de outro
+  let fh: FileHandle;
   let size: number;
   try {
-    const st = await stat(file);
-    if (!st.isFile()) return o.notFound();
-    size = st.size;
+    fh = await open(file, 'r');
   } catch {
     return o.notFound();
   }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      await fh.close();
+      return o.notFound();
+    }
+    size = st.size;
+  } catch {
+    await fh.close().catch(() => undefined);
+    return o.notFound();
+  }
+  const done = <T>(r: T): T => {
+    void fh.close().catch(() => undefined);
+    return r;
+  };
 
   const etag = o.etag;
   reply
@@ -99,7 +114,7 @@ export async function serveFile(
     .header('Cache-Control', 'private, max-age=0, must-revalidate')
     .header('Content-Type', o.contentType);
 
-  if (etagMatches(req.headers['if-none-match'], etag)) return reply.code(304).send();
+  if (etagMatches(req.headers['if-none-match'], etag)) return done(reply.code(304).send());
 
   const ifRange = req.headers['if-range'];
   const rangeHeader =
@@ -110,7 +125,7 @@ export async function serveFile(
       : req.headers.range;
   const range = parseRange(rangeHeader, size);
   if (range.kind === 'invalid') {
-    return reply.code(416).header('Content-Range', `bytes */${size}`).send();
+    return done(reply.code(416).header('Content-Range', `bytes */${size}`).send());
   }
 
   let start = 0;
@@ -123,9 +138,9 @@ export async function serveFile(
   reply.header('Content-Length', length);
 
   // HEAD / arquivo vazio: um stream vazio preserva o Content-Length (send() sem corpo o zera)
-  if (req.method === 'HEAD' || length === 0) return reply.send(Readable.from([]));
+  if (req.method === 'HEAD' || length === 0) return done(reply.send(Readable.from([])));
 
-  const stream = createReadStream(file, { start, end });
+  const stream = fh.createReadStream({ start, end, autoClose: true });
   // erro de leitura (arquivo sumiu no meio) ou cliente que desistiu: sem exceção solta
   stream.on('error', () => stream.destroy());
   reply.raw.once('close', () => stream.destroy());
