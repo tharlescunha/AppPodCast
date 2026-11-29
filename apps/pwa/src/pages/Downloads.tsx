@@ -6,7 +6,10 @@ import { CoverImage } from '../components/CoverImage';
 import { CloseIcon, DownloadIcon, PlayIcon, TrashIcon } from '../components/Icons';
 import { ProgressBar } from '../components/ProgressBar';
 import { EmptyState } from '../components/States';
-import { formatBytes, formatDuration } from '../format';
+import { formatAgo, formatBytes, formatDuration } from '../format';
+import { runAutoDownloadNow } from '../offline/autoDownloadApp';
+import { reasonLabel } from '../offline/autoDownload';
+import { useAutoDownloadPrefs, useAutoDownloadStatus } from '../offline/autoDownloadState';
 import { downloadsActions, downloadStateOf, useDownloads, type DownloadsSnapshot } from '../offline/downloadsStore';
 import type { DownloadedEpisode } from '../offline/downloads';
 import { orderDownloads } from '../offline/order';
@@ -19,6 +22,55 @@ function usageLine(snap: DownloadsSnapshot): string {
   return quota && originUsage !== undefined
     ? `${base} · ${formatBytes(Math.max(0, quota - originUsage))} livres no aparelho`
     : base;
+}
+
+/** Estado dos downloads automáticos: última verificação, item atual e o motivo quando pulou. */
+function AutoDownloadCard() {
+  const prefs = useAutoDownloadPrefs();
+  const st = useAutoDownloadStatus();
+  const marked = Object.keys(prefs.topics).length;
+  const label = reasonLabel(st.reason);
+  const limit = prefs.limitGB === null ? 'sem limite' : `${prefs.limitGB} GB`;
+
+  let line: string;
+  if (marked === 0) line = 'Desligado. Em um tema, ligue “Manter os novos episódios baixados”.';
+  else if (st.running && st.current) line = `Baixando agora: ${st.current.title}`;
+  else if (st.running) line = 'Verificando episódios novos…';
+  else if (st.lastRunAt === null) line = 'Ligado. Aguardando a primeira verificação.';
+  else if (label) line = `Pausado: ${label}`;
+  else if (st.downloaded > 0) line = `${st.downloaded} ${st.downloaded === 1 ? 'episódio baixado' : 'episódios baixados'} na última verificação.`;
+  else line = 'Tudo em dia.';
+
+  return (
+    <section className="auto-card" aria-labelledby="h-auto-card">
+      <h2 className="section-title" id="h-auto-card">
+        Downloads automáticos
+      </h2>
+      <p role="status" aria-live="polite" className={label && marked > 0 && !st.running ? 'auto-line warn' : 'auto-line'}>
+        {line}
+      </p>
+      {marked > 0 && (
+        <p className="muted small">
+          {marked} {marked === 1 ? 'tema marcado' : 'temas marcados'}
+          {st.lastRunAt !== null && ` · última verificação ${formatAgo(st.lastRunAt, Date.now())}`}
+          {st.failed > 0 && ` · ${st.failed} ${st.failed === 1 ? 'falhou' : 'falharam'}`}
+          {` · limite de ${limit}`}
+        </p>
+      )}
+      <p className="muted small">
+        Só baixa com o app aberto: o iPhone não deixa baixar em segundo plano. Ajuste o limite em{' '}
+        <Link to="/ajustes" className="auto-dl-link">
+          Ajustes
+        </Link>
+        .
+      </p>
+      {marked > 0 && (
+        <button type="button" className="btn" disabled={st.running} onClick={runAutoDownloadNow}>
+          Verificar agora
+        </button>
+      )}
+    </section>
+  );
 }
 
 function Row({
@@ -159,6 +211,8 @@ export function Downloads() {
           </p>
         )}
       </header>
+
+      {snap.supported && snap.ready && <AutoDownloadCard />}
 
       {snap.listUnconfirmed && (
         <p className="dl-note warn" role="status">

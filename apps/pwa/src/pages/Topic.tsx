@@ -1,6 +1,7 @@
 import { useParams } from 'react-router-dom';
 import { listEpisodes, listTopics } from '../api';
 import { NO_TOPIC_DESCRIPTION, NO_TOPIC_NAME, NO_TOPIC_SLUG, apiTopicParam } from '../noTopic';
+import { AutoDownloadToggle } from '../components/AutoDownloadToggle';
 import { CoverImage } from '../components/CoverImage';
 import { EpisodeRow } from '../components/EpisodeRow';
 import { DownloadIcon, PlayIcon } from '../components/Icons';
@@ -97,6 +98,9 @@ export function Topic() {
                   </p>
                 )}
               </div>
+            )}
+            {dl.supported && topic && (
+              <AutoDownloadToggle topicId={id} episodes={items} downloadedCount={doneCount} />
             )}
           </header>
 

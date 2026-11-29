@@ -1,6 +1,7 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { useSyncExternalStore } from 'react';
 import { listEpisodes } from '../api';
+import { autoDownloadPrefs, type AutoDownloadPrefs } from './autoDownloadState';
 import { Downloads, DownloadError, type DownloadedEpisode, type DownloadsUsage } from './downloads';
 
 export interface ActiveDownload {
@@ -60,7 +61,7 @@ export function downloadStateOf(
 const PROGRESS_MS = 250; // a barra de progresso re-renderiza no máximo ~4x por segundo
 
 /** Cota estourada: Chrome/Firefox/Safari a reportam com nomes e códigos diferentes. */
-function isQuotaError(e: unknown): boolean {
+export function isQuotaError(e: unknown): boolean {
   const x = e as { name?: string; code?: number } | null;
   return (
     x?.name === 'QuotaExceededError' || x?.name === 'NS_ERROR_DOM_QUOTA_REACHED' || x?.code === 22 || x?.code === 1014
@@ -71,6 +72,15 @@ export function messageOf(e: unknown): string {
   if (e instanceof DownloadError) return e.message;
   if (isQuotaError(e)) return 'Sem espaço no aparelho. Apague downloads e tente de novo.';
   return 'Não foi possível baixar. Confira a conexão e tente de novo.';
+}
+
+/** Como terminou um `start`: a rotina de downloads automáticos precisa saber (cota estourada, cancelado). */
+export interface StartOutcome {
+  ok: boolean;
+  /** cancelado (o usuário, ou a rotina ao desligar o tema) */
+  aborted?: boolean;
+  /** o erro, quando falhou */
+  error?: unknown;
 }
 
 export class DownloadsStore {
@@ -145,8 +155,10 @@ export class DownloadsStore {
   // ------------------------------------------------------------------ ações
 
   /** Baixa (ou atualiza/rebaixa) um episódio. Resolve quando termina; nunca lança (o erro vai para `errors`). */
-  async start(ep: EpisodeDTO): Promise<void> {
-    if (!this.snap.supported || this.aborts.has(ep.id)) return;
+  async start(ep: EpisodeDTO): Promise<StartOutcome> {
+    if (!this.snap.supported) return { ok: false };
+    if (this.aborts.has(ep.id)) return { ok: false, aborted: true };
+    let outcome: StartOutcome = { ok: true };
     const ac = new AbortController();
     this.aborts.set(ep.id, ac);
     const { [ep.id]: _gone, ...restErrors } = this.snap.errors;
@@ -177,7 +189,11 @@ export class DownloadsStore {
         fresh,
       });
     } catch (e) {
-      if (!ac.signal.aborted) this.set({ errors: { ...this.snap.errors, [ep.id]: messageOf(e) } });
+      if (ac.signal.aborted) outcome = { ok: false, aborted: true };
+      else {
+        outcome = { ok: false, error: e };
+        this.set({ errors: { ...this.snap.errors, [ep.id]: messageOf(e) } });
+      }
     } finally {
       this.aborts.delete(ep.id);
       const { [ep.id]: _a, ...active } = this.snap.active;
@@ -185,6 +201,7 @@ export class DownloadsStore {
       this.set({ active });
       await this.refresh();
     }
+    return outcome;
   }
 
   /** Enfileira todos os que ainda não estão baixados (na versão atual) nem em andamento. */
@@ -258,15 +275,35 @@ export function downloadsStore(): DownloadsStore {
   return (instance ??= new DownloadsStore(downloadsEngine()));
 }
 
-/** Ações estáveis para a UI (não mudam entre renders). */
-export const downloadsActions = {
-  start: (ep: EpisodeDTO) => downloadsStore().start(ep),
-  startMany: (eps: EpisodeDTO[]) => downloadsStore().startMany(eps),
-  cancel: (id: string) => downloadsStore().cancel(id),
-  remove: (id: string) => downloadsStore().remove(id),
-  reconcileNow: () => downloadsStore().reconcileNow(),
-  refresh: () => downloadsStore().refresh(),
-};
+/**
+ * Ações estáveis para a UI (não mudam entre renders). Estas são as ações MANUAIS do ouvinte: remover
+ * grava o episódio como "dispensado" (o download automático não o baixa de novo) e baixar à mão
+ * limpa essa marca. A rotina automática e o reconcile usam o store/motor direto, sem passar por aqui.
+ */
+export function createDownloadsActions(
+  store: () => DownloadsStore,
+  prefs: () => Pick<AutoDownloadPrefs, 'dismiss' | 'undismiss'>,
+) {
+  return {
+    start: (ep: EpisodeDTO) => {
+      prefs().undismiss([ep.id]);
+      return store().start(ep);
+    },
+    startMany: (eps: EpisodeDTO[]) => {
+      prefs().undismiss(eps.map((e) => e.id));
+      return store().startMany(eps);
+    },
+    cancel: (id: string) => store().cancel(id),
+    remove: (id: string) => {
+      prefs().dismiss(id);
+      return store().remove(id);
+    },
+    reconcileNow: () => store().reconcileNow(),
+    refresh: () => store().refresh(),
+  };
+}
+
+export const downloadsActions = createDownloadsActions(downloadsStore, autoDownloadPrefs);
 
 /** Estado compartilhado dos downloads (um só para o app inteiro). */
 export function useDownloads(): DownloadsSnapshot {

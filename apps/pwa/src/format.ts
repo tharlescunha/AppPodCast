@@ -43,3 +43,15 @@ export function progressPercent(position: number, duration: number | null): numb
   if (!duration || duration <= 0 || !Number.isFinite(position)) return 0;
   return Math.min(100, Math.max(0, Math.round((position / duration) * 100)));
 }
+
+/** "há 5 min", "há 3 h", "há 2 dias" (hora de parede; só para exibir). */
+export function formatAgo(at: number, now: number): string {
+  if (!Number.isFinite(at)) return '—';
+  const min = Math.floor((now - at) / 60_000);
+  if (min < 1) return 'agora há pouco';
+  if (min < 60) return `há ${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `há ${h} h`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? 'há 1 dia' : `há ${d} dias`;
+}

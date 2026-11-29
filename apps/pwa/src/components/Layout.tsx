@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { me } from '../api';
+import { pauseAutoDownload, startAutoDownload } from '../offline/autoDownloadApp';
 import { startDownloadsSync } from '../offline/downloadsStore';
 import { forgetPlayedOnSignOut, restoreLastPlayed, usePlayerState } from '../player/playerStore';
 import { startProgressSync } from '../sync/instance';
@@ -50,6 +51,13 @@ export function Layout() {
       // reabre no último episódio (pausado); a posição espera o pull que startProgressSync acabou de iniciar
       void restoreLastPlayed();
     }
+  }, [session?.kind]);
+
+  // Downloads automáticos por tema: só com a sessão confirmada (e só com o app aberto).
+  useEffect(() => {
+    if (session?.kind !== 'authenticated') return;
+    startAutoDownload();
+    return () => pauseAutoDownload();
   }, [session?.kind]);
 
   // Offline com cookie válido: ao voltar a rede, confirma a sessão de novo.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatClock, formatDuration, progressPercent } from './format';
+import { formatBytes, formatClock, formatDuration, progressPercent, formatAgo } from './format';
 
 describe('formatDuration (texto curto)', () => {
   it('limites: 0, 59 s, 60 s, 3600 s, 1h05', () => {
@@ -59,5 +59,20 @@ describe('progressPercent', () => {
   it('sem duração conhecida: 0', () => {
     expect(progressPercent(30, null)).toBe(0);
     expect(progressPercent(30, 0)).toBe(0);
+  });
+});
+
+describe('formatAgo', () => {
+  const now = 1_700_000_000_000;
+  it('texto relativo curto em pt-BR', () => {
+    expect(formatAgo(now - 5_000, now)).toBe('agora há pouco');
+    expect(formatAgo(now - 5 * 60_000, now)).toBe('há 5 min');
+    expect(formatAgo(now - 3 * 3_600_000, now)).toBe('há 3 h');
+    expect(formatAgo(now - 30 * 3_600_000, now)).toBe('há 1 dia');
+    expect(formatAgo(now - 3 * 86_400_000, now)).toBe('há 3 dias');
+  });
+  it('relógio no futuro ou valor inválido', () => {
+    expect(formatAgo(now + 60_000, now)).toBe('agora há pouco');
+    expect(formatAgo(Number.NaN, now)).toBe('—');
   });
 });

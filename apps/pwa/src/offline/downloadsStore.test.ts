@@ -1,7 +1,7 @@
 import type { EpisodeDTO } from '@appodcast/shared';
 import { describe, expect, it, vi } from 'vitest';
 import type { DownloadedEpisode } from './downloads';
-import { DownloadsStore, downloadStateOf, type DownloadsLike } from './downloadsStore';
+import { createDownloadsActions, DownloadsStore, downloadStateOf, isQuotaError, type DownloadsLike } from './downloadsStore';
 
 const ep = (id: string, v = 'v1'): EpisodeDTO =>
   ({ id, title: id, audioVersion: v, sizeBytes: 1000, topicId: null }) as unknown as EpisodeDTO;
@@ -150,5 +150,76 @@ describe('DownloadsStore', () => {
     expect(f.impl.download).not.toHaveBeenCalled();
     await store.refresh();
     expect(store.getSnapshot().ready).toBe(true);
+  });
+});
+
+describe('DownloadsStore.start: resultado (usado pelos downloads automáticos)', () => {
+  it('ok, falha com o erro, cancelado e cota', async () => {
+    const f = fakeDownloads();
+    const store = new DownloadsStore(f.impl, { supported: true });
+    const ok = store.start(ep('a'));
+    await tick();
+    f.finish('a');
+    await expect(ok).resolves.toEqual({ ok: true });
+
+    const boom = new Error('rede');
+    f.impl.download.mockRejectedValueOnce(boom);
+    await expect(store.start(ep('b'))).resolves.toEqual({ ok: false, error: boom });
+
+    const cancelled = store.start(ep('c'));
+    await tick();
+    store.cancel('c');
+    await expect(cancelled).resolves.toEqual({ ok: false, aborted: true });
+
+    const quota = Object.assign(new Error('q'), { name: 'QuotaExceededError' });
+    f.impl.download.mockRejectedValueOnce(quota);
+    const r = await store.start(ep('d'));
+    expect(r.ok).toBe(false);
+    expect(isQuotaError(r.error)).toBe(true);
+    expect(isQuotaError(new Error('x'))).toBe(false);
+  });
+
+  it('sem suporte: não faz nada; já em andamento: não duplica', async () => {
+    const f = fakeDownloads();
+    expect(await new DownloadsStore(f.impl, { supported: false }).start(ep('a'))).toEqual({ ok: false });
+    const store = new DownloadsStore(f.impl, { supported: true });
+    const first = store.start(ep('a'));
+    await tick();
+    await expect(store.start(ep('a'))).resolves.toEqual({ ok: false, aborted: true });
+    expect(f.impl.download).toHaveBeenCalledTimes(1);
+    f.finish('a');
+    await first;
+  });
+});
+
+describe('createDownloadsActions: marca de "dispensado" só nas ações manuais', () => {
+  it('remover marca, baixar à mão (um ou o tema todo) desmarca', async () => {
+    const f = fakeDownloads();
+    const store = new DownloadsStore(f.impl, { supported: true });
+    const prefs = { dismiss: vi.fn(), undismiss: vi.fn() };
+    const actions = createDownloadsActions(() => store, () => prefs);
+    await actions.remove('x');
+    expect(prefs.dismiss).toHaveBeenCalledWith('x');
+    expect(f.impl.remove).toHaveBeenCalledWith('x');
+    const p = actions.start(ep('a'));
+    expect(prefs.undismiss).toHaveBeenLastCalledWith(['a']);
+    await tick();
+    f.finish('a');
+    await p;
+    const many = actions.startMany([ep('b'), ep('c')]);
+    expect(prefs.undismiss).toHaveBeenLastCalledWith(['b', 'c']);
+    await tick();
+    f.finish('b');
+    f.finish('c');
+    await many;
+  });
+
+  it('o remove interno do store (episódio apagado no servidor, reconcile) NÃO marca', async () => {
+    const f = fakeDownloads();
+    const store = new DownloadsStore(f.impl, { supported: true });
+    const prefs = { dismiss: vi.fn(), undismiss: vi.fn() };
+    createDownloadsActions(() => store, () => prefs);
+    await store.remove('gone');
+    expect(prefs.dismiss).not.toHaveBeenCalled();
   });
 });
