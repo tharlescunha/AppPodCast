@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, link, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -6,13 +6,13 @@ import { eq } from 'drizzle-orm';
 import type { Db } from '../db/client.js';
 import { episodes } from '../db/schema.js';
 
-/** Sufixo do backup do arquivo vivo durante uma troca de áudio com a mesma extensão. */
+/** Sufixo dos backups do arquivo vivo durante uma troca de áudio. */
 export const BACKUP_SUFFIX = '.old';
 
 export interface SwapHandle {
   /** Desfaz a troca (antes do commit): o arquivo vivo volta a ser o anterior. */
   rollback(): Promise<void>;
-  /** Depois do commit: apaga o arquivo antigo / o backup (melhor esforço). */
+  /** Depois do commit: apaga SÓ o backup desta troca (nome com nonce único). */
   finalize(): Promise<void>;
 }
 
@@ -25,16 +25,22 @@ function inside(mediaDir: string, rel: string): string | null {
   return file;
 }
 
+const errCode = (err: unknown) => (err as NodeJS.ErrnoException).code;
+
 /**
  * Coloca o arquivo montado em `newRel` (`audio/<id>.<ext>`) sem nunca deixar o caminho vivo
- * apontando para um arquivo ausente ou parcial.
+ * apontando para um arquivo ausente ou parcial, e sem nunca apagar depois um nome fixo.
  *
- * - Extensão diferente (`oldRel !== newRel`): o arquivo novo ganha um nome que nenhum leitor
- *   usa; `finalize` apaga o antigo depois do commit; `rollback` apaga o novo.
- * - Mesma extensão: o vivo é preservado como backup (`<arquivo>.old`, hard link, com cópia como
- *   alternativa) e o novo entra por `rename` atômico por cima dele. Quem já tinha o antigo
- *   aberto segue lendo o inode antigo (Linux). `rollback` devolve o backup; `finalize` o apaga.
- *   Uma queda entre o rename e o commit deixa o backup no disco para o reparo da partida.
+ * O arquivo anterior sempre vai para um backup de nome ÚNICO (`<arquivo>.<nonce>.old`, nonce
+ * aleatório) ANTES do commit; `finalize` apaga só esse nome e `rollback` o devolve. Assim, quando a
+ * transação confirma, o nome antigo já está livre (o worker de conversão ou outra troca podem
+ * reutilizá-lo) e nenhuma remoção tardia atinge um arquivo novo.
+ *
+ * - Extensão diferente: o antigo é movido (rename) para o backup e o novo entra no nome novo.
+ * - Mesma extensão: o vivo ganha um backup por hard link (cópia como alternativa) e o novo entra
+ *   por `rename` atômico por cima dele: quem já tinha o antigo aberto segue lendo o inode antigo
+ *   (Linux) e nunca há instante sem arquivo.
+ * Uma queda entre o rename e o commit deixa o backup no disco para o reparo da partida.
  */
 export async function swapInAudio(
   mediaDir: string,
@@ -43,44 +49,57 @@ export async function swapInAudio(
   oldRel: string | null,
 ): Promise<SwapHandle> {
   const finalPath = join(mediaDir, newRel);
+  const oldPath = oldRel ? inside(mediaDir, oldRel) : null;
   await mkdir(join(mediaDir, 'audio'), { recursive: true });
-
-  if (oldRel !== newRel) {
-    await rename(assembledPath, finalPath);
-    return {
-      rollback: () => rm(finalPath, { force: true }),
-      async finalize() {
-        const old = oldRel ? inside(mediaDir, oldRel) : null;
-        if (old) await rm(old, { force: true });
-      },
-    };
-  }
-
-  const backup = `${finalPath}${BACKUP_SUFFIX}`;
-  await rm(backup, { force: true });
+  const nonce = randomBytes(6).toString('hex');
+  const backup = oldPath ? `${oldPath}.${nonce}${BACKUP_SUFFIX}` : null;
+  const sameName = oldRel === newRel;
   let hasBackup = false;
-  try {
-    await link(finalPath, backup);
-    hasBackup = true;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT') {
-      await copyFile(finalPath, backup);
-      hasBackup = true;
+
+  if (backup && oldPath) {
+    if (sameName) {
+      try {
+        await link(oldPath, backup);
+        hasBackup = true;
+      } catch (err) {
+        if (errCode(err) !== 'ENOENT') {
+          await copyFile(oldPath, backup);
+          hasBackup = true;
+        }
+      }
+    } else {
+      try {
+        await rename(oldPath, backup);
+        hasBackup = true;
+      } catch (err) {
+        if (errCode(err) !== 'ENOENT') throw err;
+      }
     }
   }
+  const undoBackup = async () => {
+    if (!hasBackup || !backup || !oldPath) return;
+    if (sameName) await rm(backup, { force: true });
+    else await rename(backup, oldPath);
+  };
   try {
     await rename(assembledPath, finalPath);
   } catch (err) {
-    if (hasBackup) await rm(backup, { force: true }).catch(() => undefined);
+    await undoBackup().catch(() => undefined);
     throw err;
   }
   return {
     async rollback() {
-      if (hasBackup) await rename(backup, finalPath);
-      else await rm(finalPath, { force: true });
+      if (sameName) {
+        if (hasBackup && backup) await rename(backup, finalPath);
+        else await rm(finalPath, { force: true });
+      } else {
+        await rm(finalPath, { force: true });
+        await undoBackup();
+      }
     },
-    finalize: () => rm(backup, { force: true }),
+    async finalize() {
+      if (hasBackup && backup) await rm(backup, { force: true });
+    },
   };
 }
 
@@ -94,14 +113,16 @@ function sha1File(path: string): Promise<string> {
   });
 }
 
-const BACKUP_NAME = /^([0-9a-f-]{36})\.[a-z0-9]+\.old$/;
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const BACKUP_NAME = new RegExp(`^(${UUID})\\.([a-z0-9]+)(?:\\.[0-9a-f]{12})?\\.old$`);
 
 /**
- * Reparo na partida: sobras `audio/<id>.<ext>.old` de uma troca interrompida.
- * - episódio sumiu ou usa outro arquivo: o backup é lixo, apaga;
- * - o `audioVersion` do episódio é o do arquivo vivo: a troca foi confirmada, apaga o backup;
- * - é o do backup: a queda foi antes do commit, devolve o backup ao lugar;
- * - nenhum bate: mantém o backup (e devolve os nomes para o registro em log).
+ * Reparo na partida: sobras `audio/<id>.<ext>.<nonce>.old` de uma troca interrompida. Cada arquivo é
+ * tratado isoladamente (uma entrada ruim nunca interrompe as demais).
+ * - episódio sumiu, ou o caminho-base do backup não é o `audioPath` do banco: o backup é lixo, apaga;
+ * - o `audioVersion` do banco é o do arquivo vivo: a troca foi confirmada, apaga o backup;
+ * - é o do backup: a queda foi antes do commit, devolve o backup ao lugar (por cima do vivo);
+ * - nenhum bate: mantém o backup. Devolve os nomes mantidos, para registro em log.
  */
 export async function repairInterruptedReplacements(db: Db, mediaDir: string): Promise<string[]> {
   const dir = join(mediaDir, 'audio');
@@ -115,24 +136,29 @@ export async function repairInterruptedReplacements(db: Db, mediaDir: string): P
   for (const name of names) {
     const m = BACKUP_NAME.exec(name);
     if (!m) continue;
-    const backup = join(dir, name);
-    const live = join(dir, name.slice(0, -BACKUP_SUFFIX.length));
-    const [ep] = await db.select().from(episodes).where(eq(episodes.id, m[1]!));
-    if (!ep || ep.audioPath !== `audio/${name.slice(0, -BACKUP_SUFFIX.length)}`) {
-      await rm(backup, { force: true });
-      continue;
+    try {
+      const baseName = `${m[1]}.${m[2]}`;
+      const backup = join(dir, name);
+      const live = join(dir, baseName);
+      const [ep] = await db.select().from(episodes).where(eq(episodes.id, m[1]!));
+      if (!ep || ep.audioPath !== `audio/${baseName}`) {
+        await rm(backup, { force: true });
+        continue;
+      }
+      const liveSha = await sha1File(live).catch(() => null);
+      if (liveSha !== null && liveSha.slice(0, 12) === ep.audioVersion) {
+        await rm(backup, { force: true });
+        continue;
+      }
+      const backupSha = await sha1File(backup).catch(() => null);
+      if (backupSha !== null && backupSha.slice(0, 12) === ep.audioVersion) {
+        await rename(backup, live);
+        continue;
+      }
+      kept.push(name);
+    } catch {
+      kept.push(name);
     }
-    const liveSha = await sha1File(live).catch(() => null);
-    if (liveSha !== null && liveSha.slice(0, 12) === ep.audioVersion) {
-      await rm(backup, { force: true });
-      continue;
-    }
-    const backupSha = await sha1File(backup).catch(() => null);
-    if (backupSha !== null && backupSha.slice(0, 12) === ep.audioVersion) {
-      await rename(backup, live);
-      continue;
-    }
-    kept.push(name);
   }
   return kept;
 }

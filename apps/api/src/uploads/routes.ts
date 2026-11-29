@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { toEpisodeDTO } from '../episodes/dto.js';
 import { episodes, progress, topics, ttsJobs, uploads } from '../db/schema.js';
 import { ProbeError, probeAudio } from './probe.js';
+import { withEpisodeLock } from './episode-lock.js';
 import { repairInterruptedReplacements, swapInAudio, type SwapHandle } from './replace.js';
 import {
   assemble,
@@ -259,7 +260,7 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
    * por último (rename atômico) e só o commit fica depois dele. Falha em qualquer ponto desfaz o
    * banco (rollback) e o arquivo (`handle.rollback`). O arquivo antigo só sai depois do commit.
    */
-  async function replaceAudio(a: {
+  async function replaceAudioLocked(a: {
     uploadId: string;
     episodeId: string;
     resetProgress: boolean;
@@ -272,7 +273,7 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
   }): Promise<{ dto: ReturnType<typeof toEpisodeDTO> } | { refusal: string | null }> {
     const newRel = `audio/${a.episodeId}.${a.ext}`;
     let handle: SwapHandle | null = null;
-    let committed;
+    let committed: { refusal: string | null } | { row: typeof episodes.$inferSelect };
     try {
       committed = await db.transaction(async (tx) => {
         const [locked] = await tx.select().from(episodes).where(eq(episodes.id, a.episodeId)).for('update');
@@ -312,14 +313,26 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
       });
     } catch (err) {
       const h = handle as SwapHandle | null;
-      if (h) {
+      // sem `handle` a troca de arquivos não chegou a acontecer (ou se desfez sozinha)
+      if (!h) throw err;
+      // a transação lançou, mas o COMMIT pode ter sido aplicado (ex.: conexão caiu ao confirmar):
+      // a linha do upload, apagada na mesma transação, diz o que aconteceu
+      const outcome = await commitOutcome(a.uploadId, a.episodeId, newRel, a.audioVersion);
+      if (outcome === 'unknown') {
+        // não dá para saber: não apaga nada (o backup fica para o reparo da partida)
+        app.log.error({ err, episodeId: a.episodeId }, 'uploads: resultado da troca de áudio desconhecido');
+        throw err;
+      }
+      if (outcome === 'rolled-back') {
         try {
           await h.rollback();
         } catch (undoErr) {
           app.log.error({ err: undoErr, episodeId: a.episodeId }, 'uploads: falha ao desfazer a troca de áudio');
         }
+        throw err;
       }
-      throw err;
+      app.log.warn({ err, episodeId: a.episodeId }, 'uploads: commit da troca de áudio confirmado após erro');
+      committed = outcome.row ? { row: outcome.row } : { refusal: null };
     }
     if ('refusal' in committed) return { refusal: committed.refusal ?? null };
     try {
@@ -338,6 +351,35 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
       : [];
     return { dto: toEpisodeDTO(committed.row, prog ?? null, topic?.c ?? null) };
   }
+
+  /**
+   * Depois de uma exceção na transação da troca: o COMMIT foi aplicado ('committed', com a linha
+   * atual do episódio, ou sem ela se o episódio já sumiu), não foi ('rolled-back') ou não deu para
+   * ler o banco ('unknown'; 3 tentativas curtas). A linha do upload só some junto com o commit.
+   */
+  async function commitOutcome(
+    uploadId: string,
+    episodeId: string,
+    newRel: string,
+    audioVersion: string,
+  ): Promise<'rolled-back' | 'unknown' | { row: typeof episodes.$inferSelect | null }> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const [u] = await db.select({ id: uploads.uploadId }).from(uploads).where(eq(uploads.uploadId, uploadId));
+        if (u) return 'rolled-back';
+        const [ep] = await db.select().from(episodes).where(eq(episodes.id, episodeId));
+        if (!ep) return { row: null };
+        return ep.audioPath === newRel && ep.audioVersion === audioVersion ? { row: ep } : 'rolled-back';
+      } catch {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+    return 'unknown';
+  }
+
+  // exclusão por episódio no processo: troca (da trava até apagar o backup) e a etapa final do worker
+  const replaceAudio = (a: Parameters<typeof replaceAudioLocked>[0]) =>
+    withEpisodeLock(a.episodeId, () => replaceAudioLocked(a));
 
   app.post('/api/uploads/:id/complete', auth, async (req, reply) => {
     const body = uploadCompleteSchema.safeParse(req.body ?? {});

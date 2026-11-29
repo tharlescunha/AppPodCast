@@ -509,7 +509,10 @@ describe('troca de áudio: falhas e quedas', () => {
     await writeFile(staged, mp3b);
     await swapInAudio(mediaDir(), staged, `audio/${id}.mp3`, `audio/${id}.mp3`);
     expect(await readFile(join(audioDir(), `${id}.mp3`))).toEqual(mp3b);
-    expect(await filesOf(id)).toEqual([`${id}.mp3`, `${id}.mp3.old`]);
+    const names = await filesOf(id);
+    expect(names).toHaveLength(2);
+    expect(names[0]).toBe(`${id}.mp3`);
+    expect(names[1]).toMatch(new RegExp(`^${id}\.mp3\.[0-9a-f]{12}\.old$`));
     await repairInterruptedReplacements(t.app.db, mediaDir());
     expect(await snapshot(id)).toEqual(before);
   });

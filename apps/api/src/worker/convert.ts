@@ -7,6 +7,7 @@ import { and, asc, eq, ne, notExists, sql } from 'drizzle-orm';
 import type { Config } from '../config.js';
 import type { Db } from '../db/client.js';
 import { episodes, ttsJobs } from '../db/schema.js';
+import { withEpisodeLock } from '../uploads/episode-lock.js';
 import { probeAudio } from '../uploads/probe.js';
 
 export interface ConvertWorkerOptions {
@@ -146,34 +147,37 @@ export function startConvertWorker(
       await mkdir(dirname(tmpPath), { recursive: true });
       await rm(tmpPath, { force: true });
       await runFfmpeg(src, tmpPath);
-      await rename(tmpPath, finalPath);
-      const [{ size }, probe, sha] = await Promise.all([
-        stat(finalPath),
-        probeAudio(finalPath, config.ffprobePath),
-        sha1File(finalPath),
-      ]);
-      const updated = await db
-        .update(episodes)
-        .set({
-          audioPath: finalRel,
-          mime: 'audio/mp4',
-          sizeBytes: size,
-          durationSeconds: probe.durationSeconds,
-          audioVersion: sha.slice(0, 12),
-          // troca de áudio: volta ao estado de antes (publicado/rascunho); sem troca, rascunho
-          state: sql<'draft' | 'published'>`coalesce(${episodes.restoreState}, 'draft')`,
-          restoreState: null,
-          errorMessage: null,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(episodes.id, ep.id), eq(episodes.state, 'processing')))
-        .returning({ id: episodes.id });
-      if (updated.length === 0) {
-        // episódio apagado (ou alterado) durante a conversão: descarta as saídas
-        await cleanup();
-        return 1;
-      }
-      await rm(src, { force: true }).catch(() => {});
+      // etapa final (rename da saída + banco) exclusiva por episódio: nunca anda junto com uma troca
+      await withEpisodeLock(ep.id, async () => {
+        await rename(tmpPath, finalPath);
+        const [{ size }, probe, sha] = await Promise.all([
+          stat(finalPath),
+          probeAudio(finalPath, config.ffprobePath),
+          sha1File(finalPath),
+        ]);
+        const updated = await db
+          .update(episodes)
+          .set({
+            audioPath: finalRel,
+            mime: 'audio/mp4',
+            sizeBytes: size,
+            durationSeconds: probe.durationSeconds,
+            audioVersion: sha.slice(0, 12),
+            // troca de áudio: volta ao estado de antes (publicado/rascunho); sem troca, rascunho
+            state: sql<'draft' | 'published'>`coalesce(${episodes.restoreState}, 'draft')`,
+            restoreState: null,
+            errorMessage: null,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(episodes.id, ep.id), eq(episodes.state, 'processing')))
+          .returning({ id: episodes.id });
+        if (updated.length === 0) {
+          // episódio apagado (ou alterado) durante a conversão: descarta as saídas
+          await cleanup();
+          return;
+        }
+        await rm(src, { force: true }).catch(() => {});
+      });
     } catch (err) {
       if (err instanceof AbortedError) {
         await cleanup();
