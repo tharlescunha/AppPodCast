@@ -99,6 +99,28 @@ textarea { resize: vertical; line-height: 1.5; }
 .field { display: grid; gap: 6px; }
 .field > span { font-size: 13px; font-weight: 500; color: var(--muted); }
 .field small { font-weight: 400; opacity: 0.8; }
+.md-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.md-label { font-size: 13px; font-weight: 500; color: var(--muted); }
+.md-label small { font-weight: 400; opacity: 0.8; }
+.seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.seg .btn { border-color: transparent; background: transparent; color: var(--muted); }
+.seg .btn[aria-pressed='true'] { background: var(--surface-2); color: var(--text); border-color: var(--line); }
+.md-preview { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); line-height: 1.6; overflow-wrap: anywhere; overflow: auto; max-height: 520px; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md pre { margin: 0 0 0.8em; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.1em 0 0.4em; line-height: 1.25; }
+.md h1 { font-size: 1.35em; } .md h2 { font-size: 1.2em; } .md h3 { font-size: 1.08em; }
+.md h4, .md h5, .md h6 { font-size: 1em; }
+.md ul, .md ol { padding-left: 1.4em; }
+.md ul { list-style: disc; } .md ol { list-style: decimal; }
+.md li > p { margin-bottom: 0.3em; }
+.md blockquote { padding: 0 0 0 12px; border-left: 3px solid var(--line); color: var(--muted); }
+.md code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; padding: 1px 5px; border-radius: 5px; background: var(--surface-2); }
+.md pre { padding: 10px 12px; border-radius: 8px; background: var(--surface-2); overflow-x: auto; }
+.md pre code { padding: 0; background: transparent; white-space: pre; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
+.md a { color: var(--accent); text-decoration: underline; }
 .field-error, .form-error { color: var(--danger); font-size: 13px; font-style: normal; }
 .form-ok { color: var(--ok); font-size: 13px; }
 .form { display: grid; gap: 16px; padding: 22px; }

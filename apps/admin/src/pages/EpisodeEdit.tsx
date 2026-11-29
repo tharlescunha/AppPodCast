@@ -13,6 +13,7 @@ import {
 } from '../api';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CoverImage } from '../components/CoverImage';
+import { MarkdownField } from '../components/MarkdownField';
 import { StatusBadge } from '../components/StatusBadge';
 import { formatBytes, formatDuration } from '../format';
 
@@ -149,16 +150,22 @@ export function EpisodeEdit() {
             <input value={title} onChange={(e) => setTitle(e.target.value)} aria-invalid={!!fieldErrors.title} />
             {fieldErrors.title && <em className="field-error">{fieldErrors.title}</em>}
           </label>
-          <label className="field">
-            <span>Descrição <small>(Markdown simples)</small></span>
-            <textarea rows={5} value={description} onChange={(e) => setDescription(e.target.value)} aria-invalid={!!fieldErrors.description} />
-            {fieldErrors.description && <em className="field-error">{fieldErrors.description}</em>}
-          </label>
-          <label className="field">
-            <span>Notas / roteiro</span>
-            <textarea rows={10} value={notes} onChange={(e) => setNotes(e.target.value)} aria-invalid={!!fieldErrors.notes} />
-            {fieldErrors.notes && <em className="field-error">{fieldErrors.notes}</em>}
-          </label>
+          <MarkdownField
+            label="Descrição"
+            hint="(Markdown simples)"
+            rows={5}
+            value={description}
+            onChange={setDescription}
+            error={fieldErrors.description}
+          />
+          <MarkdownField
+            label="Notas / roteiro"
+            hint="(Markdown simples)"
+            rows={10}
+            value={notes}
+            onChange={setNotes}
+            error={fieldErrors.notes}
+          />
           <label className="field">
             <span>Tema</span>
             <select value={topicId} onChange={(e) => setTopicId(e.target.value)}>
