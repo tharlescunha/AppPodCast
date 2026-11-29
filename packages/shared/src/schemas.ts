@@ -40,10 +40,20 @@ export const uploadInitSchema = z.object({
   size: z.number().int().min(1).max(MAX_UPLOAD_BYTES),
 });
 
+/** Conclusão do upload; com `replaceEpisodeId` troca o áudio de um episódio existente. */
+export const uploadCompleteSchema = z.object({
+  title: text()
+    .refine((v) => v.trim().length > 0 && [...v].length <= 200)
+    .optional(),
+  replaceEpisodeId: z.string().uuid().optional(),
+  resetProgress: z.boolean().optional(),
+});
+
 export type LoginInput = z.infer<typeof loginSchema>;
 export type TopicInput = z.infer<typeof topicInputSchema>;
 export type EpisodeUpdateInput = z.infer<typeof episodeUpdateSchema>;
 export type ProgressInput = z.infer<typeof progressInputSchema>;
 export type UploadInitInput = z.infer<typeof uploadInitSchema>;
+export type UploadCompleteInput = z.infer<typeof uploadCompleteSchema>;
 
 export const feedSettingsInputSchema = z.object({ enabled: z.boolean() }).strict();

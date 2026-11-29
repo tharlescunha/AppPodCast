@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { and, asc, eq, ne, notExists } from 'drizzle-orm';
+import { and, asc, eq, ne, notExists, sql } from 'drizzle-orm';
 import type { Config } from '../config.js';
 import type { Db } from '../db/client.js';
 import { episodes, ttsJobs } from '../db/schema.js';
@@ -160,7 +160,9 @@ export function startConvertWorker(
           sizeBytes: size,
           durationSeconds: probe.durationSeconds,
           audioVersion: sha.slice(0, 12),
-          state: 'draft',
+          // troca de áudio: volta ao estado de antes (publicado/rascunho); sem troca, rascunho
+          state: sql<'draft' | 'published'>`coalesce(${episodes.restoreState}, 'draft')`,
+          restoreState: null,
           errorMessage: null,
           updatedAt: new Date(),
         })

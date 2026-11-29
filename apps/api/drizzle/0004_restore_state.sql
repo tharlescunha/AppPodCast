@@ -1,0 +1,1 @@
+ALTER TABLE "episodes" ADD COLUMN IF NOT EXISTS "restore_state" text;

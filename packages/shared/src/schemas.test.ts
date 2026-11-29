@@ -4,6 +4,7 @@ import {
   topicInputSchema,
   progressInputSchema,
   uploadInitSchema,
+  uploadCompleteSchema,
   PART_SIZE,
 } from './index.js';
 
@@ -34,6 +35,18 @@ describe('schemas', () => {
     expect(topicInputSchema.safeParse({ name: 'ok', description: bad }).success).toBe(false);
     expect(uploadInitSchema.safeParse({ filename: bad, size: 1 }).success).toBe(false);
     expect(episodeUpdateSchema.safeParse({ title: 'ok', description: 'ok', notes: 'ok' }).success).toBe(true);
+  });
+  it('uploadCompleteSchema valida título, replaceEpisodeId e resetProgress', () => {
+    const id = '3f2b8c1e-9d4a-4b6e-8f1a-2c7d5e9b0a11';
+    expect(uploadCompleteSchema.safeParse({}).success).toBe(true);
+    expect(uploadCompleteSchema.safeParse({ title: 'Ok' }).success).toBe(true);
+    expect(uploadCompleteSchema.safeParse({ title: '   ' }).success).toBe(false);
+    expect(uploadCompleteSchema.safeParse({ title: 'a\u0000b' }).success).toBe(false);
+    expect(uploadCompleteSchema.safeParse({ title: 'a'.repeat(201) }).success).toBe(false);
+    expect(uploadCompleteSchema.safeParse({ replaceEpisodeId: id, resetProgress: true }).success).toBe(true);
+    expect(uploadCompleteSchema.safeParse({ replaceEpisodeId: 'nao-uuid' }).success).toBe(false);
+    expect(uploadCompleteSchema.safeParse({ resetProgress: 'sim' }).success).toBe(false);
+    expect(uploadCompleteSchema.parse({ replaceEpisodeId: id }).resetProgress).toBeUndefined();
   });
   it('PART_SIZE é 20 MiB', () => {
     expect(PART_SIZE).toBe(20971520);

@@ -66,6 +66,8 @@ export const episodes = pgTable(
     coverPath: text('cover_path'),
     order: integer('order').notNull().default(0),
     audioVersion: text('audio_version').notNull().default('1'),
+    /** Estado a restaurar quando a conversão de um áudio trocado terminar (nulo: `draft`). */
+    restoreState: text('restore_state', { enum: ['draft', 'published'] }),
     createdAt: createdAt(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

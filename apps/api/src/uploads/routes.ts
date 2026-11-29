@@ -2,13 +2,14 @@ import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
-import { PART_SIZE, uploadInitSchema } from '@appodcast/shared';
-import { eq, lt } from 'drizzle-orm';
+import { PART_SIZE, uploadCompleteSchema, uploadInitSchema } from '@appodcast/shared';
+import { and, eq, lt, ne, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { toEpisodeDTO } from '../episodes/dto.js';
-import { episodes, uploads } from '../db/schema.js';
+import { episodes, progress, topics, ttsJobs, uploads } from '../db/schema.js';
 import { ProbeError, probeAudio } from './probe.js';
+import { repairInterruptedReplacements, swapInAudio, type SwapHandle } from './replace.js';
 import {
   assemble,
   ensureUploadDir,
@@ -39,13 +40,8 @@ const EXT_MIME: Record<string, string> = {
 const NEEDS_PROCESSING = new Set(['wav', 'flac']);
 
 const idSchema = z.string().uuid();
-const completeSchema = z.object({
-  title: z
-    .string()
-    .refine((v) => !v.includes('\u0000'))
-    .refine((v) => v.trim().length > 0 && [...v].length <= 200)
-    .optional(),
-});
+/** Estados em que o áudio de um episódio pode ser trocado. */
+const REPLACEABLE = new Set(['draft', 'published', 'error']);
 
 function validationError(reply: FastifyReply, error: z.ZodError) {
   return reply.code(422).send({ error: 'validation_error', details: error.flatten() });
@@ -132,6 +128,13 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
     }
   };
   await runCleanup();
+  try {
+    // sobras de uma troca de áudio interrompida por queda (backup `.old` do arquivo vivo)
+    const kept = await repairInterruptedReplacements(db, mediaDir);
+    if (kept.length) app.log.warn({ kept }, 'uploads: backups de troca de áudio sem correspondência mantidos');
+  } catch (err) {
+    app.log.error({ err }, 'uploads: falha no reparo de trocas de áudio interrompidas');
+  }
   const timer = setInterval(() => void runCleanup(), CLEANUP_INTERVAL_MS);
   timer.unref();
   app.addHook('onClose', async () => clearInterval(timer));
@@ -236,8 +239,108 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(204).send();
   });
 
+  /** 404 (episódio não existe) ou 409 (em conversão/enviando); null se o estado permite trocar. */
+  function replaceRefusal(reply: FastifyReply, state: string | null) {
+    if (state === null) {
+      return reply.code(404).send({ error: 'episode_not_found', message: 'O episódio não existe mais.' });
+    }
+    if (!REPLACEABLE.has(state)) {
+      return reply.code(409).send({
+        error: 'episode_busy',
+        message: 'O episódio está em conversão ou em envio. Tente de novo quando terminar.',
+      });
+    }
+    return null;
+  }
+
+  /**
+   * Troca o áudio de um episódio em UMA transação: a linha fica travada (`for update`) e é
+   * revalidada; episódio, progresso, job de voz e linha do upload mudam juntos; o arquivo entra
+   * por último (rename atômico) e só o commit fica depois dele. Falha em qualquer ponto desfaz o
+   * banco (rollback) e o arquivo (`handle.rollback`). O arquivo antigo só sai depois do commit.
+   */
+  async function replaceAudio(a: {
+    uploadId: string;
+    episodeId: string;
+    resetProgress: boolean;
+    assembled: string;
+    ext: string;
+    mime: string;
+    durationSeconds: number | null;
+    audioVersion: string;
+    size: number;
+  }): Promise<{ dto: ReturnType<typeof toEpisodeDTO> } | { refusal: string | null }> {
+    const newRel = `audio/${a.episodeId}.${a.ext}`;
+    let handle: SwapHandle | null = null;
+    let committed;
+    try {
+      committed = await db.transaction(async (tx) => {
+        const [locked] = await tx.select().from(episodes).where(eq(episodes.id, a.episodeId)).for('update');
+        if (!locked) return { refusal: null };
+        if (!REPLACEABLE.has(locked.state)) return { refusal: locked.state };
+        const needsProcessing = NEEDS_PROCESSING.has(a.ext);
+        const [row] = await tx
+          .update(episodes)
+          .set({
+            audioPath: newRel,
+            mime: a.mime,
+            sizeBytes: a.size,
+            durationSeconds: a.durationSeconds,
+            audioVersion: a.audioVersion,
+            state: needsProcessing ? 'processing' : locked.state === 'error' ? 'draft' : locked.state,
+            restoreState: needsProcessing ? (locked.state === 'published' ? 'published' : 'draft') : null,
+            errorMessage: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(episodes.id, a.episodeId))
+          .returning();
+        if (a.resetProgress) {
+          await tx.delete(progress).where(eq(progress.episodeId, a.episodeId));
+        } else if (a.durationSeconds !== null) {
+          // a posição guardada nunca passa do fim do áudio novo
+          await tx
+            .update(progress)
+            .set({ positionSeconds: sql`least(${progress.positionSeconds}, ${a.durationSeconds}::real)` })
+            .where(eq(progress.episodeId, a.episodeId));
+        }
+        // job de voz que não terminou (episódio de texto em erro) deixaria o worker de conversão
+        // esperando para sempre: o áudio novo substitui o que o job produziria
+        await tx.delete(ttsJobs).where(and(eq(ttsJobs.episodeId, a.episodeId), ne(ttsJobs.status, 'done')));
+        handle = await swapInAudio(mediaDir, a.assembled, newRel, locked.audioPath);
+        await tx.delete(uploads).where(eq(uploads.uploadId, a.uploadId));
+        return { row: row! };
+      });
+    } catch (err) {
+      const h = handle as SwapHandle | null;
+      if (h) {
+        try {
+          await h.rollback();
+        } catch (undoErr) {
+          app.log.error({ err: undoErr, episodeId: a.episodeId }, 'uploads: falha ao desfazer a troca de áudio');
+        }
+      }
+      throw err;
+    }
+    if ('refusal' in committed) return { refusal: committed.refusal ?? null };
+    try {
+      await (handle as SwapHandle | null)?.finalize();
+    } catch (err) {
+      app.log.error({ err, episodeId: a.episodeId }, 'uploads: falha ao apagar o áudio antigo');
+    }
+    try {
+      await removeUploadDir(mediaDir, a.uploadId);
+    } catch (err) {
+      app.log.error({ err, uploadId: a.uploadId }, 'uploads: falha ao remover partes temporárias');
+    }
+    const [prog] = await db.select().from(progress).where(eq(progress.episodeId, a.episodeId));
+    const [topic] = committed.row.topicId
+      ? await db.select({ c: topics.coverPath }).from(topics).where(eq(topics.id, committed.row.topicId))
+      : [];
+    return { dto: toEpisodeDTO(committed.row, prog ?? null, topic?.c ?? null) };
+  }
+
   app.post('/api/uploads/:id/complete', auth, async (req, reply) => {
-    const body = completeSchema.safeParse(req.body ?? {});
+    const body = uploadCompleteSchema.safeParse(req.body ?? {});
     if (!body.success) return validationError(reply, body.error);
     const upload = await loadUpload((req.params as { id: string }).id);
     if (!upload) return reply.code(404).send({ error: 'not_found' });
@@ -259,6 +362,18 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
           .send({ error: 'incomplete', missingParts: missing, message: 'Faltam partes do arquivo.' });
       }
 
+      const replaceId = body.data.replaceEpisodeId;
+      if (replaceId) {
+        // verificação barata antes de montar o arquivo; refeita sob trava na transação. Em 404/409
+        // a linha do upload é mantida: o cliente pode tentar de novo quando o episódio estiver livre
+        const [target] = await db
+          .select({ state: episodes.state })
+          .from(episodes)
+          .where(eq(episodes.id, replaceId));
+        const refusal = replaceRefusal(reply, target?.state ?? null);
+        if (refusal) return refusal;
+      }
+
       const ext = allowedExtension(upload.filename)!;
       const { sha1, size } = await assemble(mediaDir, upload.uploadId, assembled, upload.partCount);
 
@@ -275,6 +390,22 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
         await removeUploadDir(mediaDir, upload.uploadId);
         await db.delete(uploads).where(eq(uploads.uploadId, upload.uploadId));
         return reply.code(422).send({ error: 'invalid_audio', message: err.message });
+      }
+
+      if (replaceId) {
+        const outcome = await replaceAudio({
+          uploadId: upload.uploadId,
+          episodeId: replaceId,
+          resetProgress: body.data.resetProgress === true,
+          assembled,
+          ext,
+          mime: probe.mime,
+          durationSeconds: probe.durationSeconds,
+          audioVersion: sha1.slice(0, 12),
+          size,
+        });
+        if ('refusal' in outcome) return replaceRefusal(reply, outcome.refusal)!;
+        return outcome.dto;
       }
 
       const episodeId = randomUUID();

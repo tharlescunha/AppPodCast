@@ -76,6 +76,19 @@ describe('worker de conversão', () => {
     await worker.stop();
   });
 
+  it('troca de áudio: restore_state restaura publicado/rascunho e é limpo; sem ele vira rascunho', async () => {
+    const worker = makeWorker();
+    for (const [restore, expected] of [['published', 'published'], ['draft', 'draft'], [null, 'draft']] as const) {
+      const { id } = await processing();
+      await t.app.db.update(episodes).set({ restoreState: restore }).where(eq(episodes.id, id));
+      expect(await worker.runOnce()).toBe(1);
+      const ep = (await getEp(id))!;
+      expect(ep.state).toBe(expected);
+      expect(ep.restoreState).toBeNull();
+    }
+    await worker.stop();
+  });
+
   it('wav corrompido: estado error, mensagem preenchida, original mantido', async () => {
     const { id, rel } = await processing(Buffer.from('isto nao e um wav'));
     const worker = makeWorker();
