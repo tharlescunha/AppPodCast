@@ -89,8 +89,8 @@ export async function buildApp(config: Config, buildOpts: BuildAppOptions = {}):
     }
     return reply.send(err); // tratador padrão do Fastify
   });
+  registerFeedGuards(app); // primeiro: mutações em /feed têm o 404 uniforme
   registerCsrfGuard(app);
-  registerFeedGuards(app);
 
   // chamada direta (sem encapsulamento) para que app.requireAuth fique visível aos demais módulos
   await authRoutes(app);

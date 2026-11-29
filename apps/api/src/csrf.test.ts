@@ -97,6 +97,29 @@ describe('guard Sec-Fetch-Site nas mutações de /api/', () => {
     expect(health.statusCode).toBe(200);
   });
 
+  it('não depende do caminho: variações de /api (escape, barras, ponto, caixa) nunca chegam a um handler com cross-site', async () => {
+    for (const url of ['/%61pi/auth/logout', '//api/auth/logout', '/api/./auth/logout', '/API/auth/logout', '/api/%2e/auth/logout', '/nao-api/x']) {
+      const res = await send('POST', url, 'cross-site');
+      expect([403, 404], url).toContain(res.statusCode);
+      expect(res.statusCode, url).not.toBe(200);
+      expect(res.statusCode, url).not.toBe(204);
+    }
+    // o escape decodificado chega ao handler real; cross-site é barrado (403), same-origin/none/ausente passam
+    expect((await send('POST', '/%61pi/auth/logout', 'cross-site')).statusCode).toBe(403);
+    for (const site of ['same-origin', 'none', undefined]) {
+      const c = await t.login();
+      const res = await t.app.inject({
+        method: 'POST',
+        url: '/api/auth/logout',
+        headers: { cookie: c, ...(site ? { 'sec-fetch-site': site } : {}) },
+      });
+      expect(res.statusCode, String(site)).not.toBe(403);
+    }
+    // POST fora de /api com cross-site: 403 (o guard roda antes do roteador; sem o cabeçalho seria 404)
+    expect((await send('POST', '/qualquer', 'cross-site')).statusCode).toBe(403);
+    expect((await send('POST', '/qualquer', undefined)).statusCode).toBe(404);
+  });
+
   it('fora de /api/ (feed) o guard não interfere: o feed mantém o próprio 404 uniforme', async () => {
     const res = await t.app.inject({ method: 'POST', url: '/feed/abc/feed.xml', headers: { 'sec-fetch-site': 'cross-site' } });
     expect(res.statusCode).toBe(404);

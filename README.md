@@ -177,7 +177,7 @@ Testar os scripts (usa o projeto compose descartável `appodcast-backup-test`, p
 
 ## Notas de segurança
 
-- **Mutações só do próprio site.** Toda requisição que altera algo em `/api/` (POST, PUT, PATCH, DELETE) é recusada com 403 quando o navegador informa `Sec-Fetch-Site` diferente de `same-origin` ou `none` (ou seja, vinda de outro site), antes de ler o corpo ou autenticar. Sem o cabeçalho (curl, scripts, navegadores antigos) a requisição passa como antes. É uma camada a mais além do cookie `SameSite` e de exigir JSON; o painel e o PWA, que falam com a API na mesma origem, não são afetados.
+- **Mutações só do próprio site.** Toda requisição que altera algo (POST, PUT, PATCH, DELETE, em qualquer caminho: a checagem não depende do endereço, então variações como `/%61pi/...` não a contornam) é recusada com 403 quando o navegador informa `Sec-Fetch-Site` diferente de `same-origin` ou `none` (ou seja, vinda de outro site), antes de ler o corpo ou autenticar. Sem o cabeçalho (curl, scripts, navegadores antigos) a requisição passa como antes. É uma camada a mais além do cookie `SameSite` e de exigir JSON; o painel e o PWA, que falam com a API na mesma origem, não são afetados.
 - **Gateway: não suba o `error_log` acima de `notice`.** Em `debug`/`info` o nginx registra linhas de requisição inválidas (por exemplo, `GET /feed/<token>` malformado) e o token do feed iria para o log. A rota `/feed/` já desliga `access_log` e manda o `error_log` para `/dev/null`; o log global deve continuar em `notice` ou mais quieto.
 
 ## Atualizar
