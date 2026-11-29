@@ -12,6 +12,7 @@ import { TopBar } from '../components/TopBar';
 import { TopicActionsSheet } from '../components/TopicActionsSheet';
 import { formatBytes, formatDuration } from '../format';
 import { useLoad } from '../hooks';
+import { settledLoad } from '../lib/favoritesApp';
 import { downloadsActions, downloadStateOf, useDownloads } from '../offline/downloadsStore';
 import { confirmText, needsOfflineNote, progressText, shouldAnnounce, summaryText } from '../lib/bulkText';
 import { getPlayerState, playEpisode } from '../player/playerStore';
@@ -23,7 +24,7 @@ export function Topic() {
   const { id = '' } = useParams();
   const topics = useLoad(listTopics, []);
   // a API devolve os episódios do tema já na ordem do tema (order)
-  const eps = useLoad(() => listEpisodes({ topicId: apiTopicParam(id) }), [id]);
+  const eps = useLoad(() => settledLoad(() => listEpisodes({ topicId: apiTopicParam(id) })), [id]);
   const noTopic = id === NO_TOPIC_SLUG;
 
   const dl = useDownloads();

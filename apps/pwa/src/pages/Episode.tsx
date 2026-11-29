@@ -4,6 +4,7 @@ import type { EpisodeDTO } from '@appodcast/shared';
 import { ApiError, getEpisode, listEpisodes, listTopics } from '../api';
 import { CoverImage } from '../components/CoverImage';
 import { DownloadButton } from '../components/DownloadButton';
+import { FavoriteButton } from '../components/FavoriteButton';
 import { statusLabel } from '../components/EpisodeRow';
 import { CheckIcon, ChevronIcon, PlayIcon } from '../components/Icons';
 import { ProgressBar } from '../components/ProgressBar';
@@ -12,6 +13,7 @@ import { ErrorState } from '../components/States';
 import { TopBar } from '../components/TopBar';
 import { formatDuration, progressPercent } from '../format';
 import { useLoad } from '../hooks';
+import { settledLoad } from '../lib/favoritesApp';
 import { downloadsEngine } from '../offline/downloadsStore';
 import { getPlayerState, playEpisode, setPlayerList } from '../player/playerStore';
 import { progressSync } from '../sync/instance';
@@ -36,7 +38,7 @@ async function loadEpisode(id: string): Promise<EpisodeDTO> {
 
 export function Episode() {
   const { id = '' } = useParams();
-  const ep = useLoad(() => loadEpisode(id), [id]);
+  const ep = useLoad(() => settledLoad(() => loadEpisode(id)), [id]);
   const topics = useLoad(listTopics, []);
   const [busy, setBusy] = useState(false);
   // Estado otimista da ação "ouvido/não ouvido" (vale offline: a fila do sync reenvia depois).
@@ -127,6 +129,7 @@ export function Episode() {
             <button type="button" className="btn btn-primary btn-lg" onClick={play}>
               <PlayIcon /> {status === 'inprogress' ? 'Continuar' : 'Reproduzir'}
             </button>
+            <FavoriteButton ep={e} variant="full" />
             <DownloadButton ep={e} variant="full" />
             <button type="button" className="btn btn-lg" onClick={toggleHeard} disabled={busy}>
               {status === 'heard' ? 'Marcar como não ouvido' : 'Marcar como ouvido'}

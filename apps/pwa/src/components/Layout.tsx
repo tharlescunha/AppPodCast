@@ -7,6 +7,7 @@ import { forgetPlayedOnSignOut, restoreLastPlayed, usePlayerState } from '../pla
 import { startProgressSync } from '../sync/instance';
 import { cacheUsername, cachedUsername, clearCachedUsername, resolveSession, type SessionState } from '../session';
 import { BottomNav } from './BottomNav';
+import { FavoriteNotice } from './FavoriteButton';
 import { MiniPlayer } from './MiniPlayer';
 
 const UserContext = createContext<string>('');
@@ -88,6 +89,7 @@ export function Layout() {
           <main className="main">
             <Outlet />
           </main>
+          <FavoriteNotice />
           {!fullPlayer && <MiniPlayer />}
           {!fullPlayer && <BottomNav />}
         </div>

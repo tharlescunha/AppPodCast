@@ -14,6 +14,7 @@ import {
   me,
   progressApi,
   putProgress,
+  setFavorite,
   setUnauthorizedHandler,
 } from './api';
 
@@ -65,6 +66,22 @@ describe('api do PWA', () => {
     });
   });
 
+  describe('setFavorite', () => {
+    it('PATCH com JSON só com favorite', async () => {
+      fetchMock.mockResolvedValue(jsonResponse(200, { id: 'a b', favorite: true }));
+      expect(await setFavorite('a b', true)).toEqual({ id: 'a b', favorite: true });
+      const [url, init] = fetchMock.mock.calls[0]!;
+      expect(url).toBe('/api/episodes/a%20b');
+      expect(init.method).toBe('PATCH');
+      expect(init.headers['Content-Type']).toBe('application/json');
+      expect(JSON.parse(init.body)).toEqual({ favorite: true });
+    });
+    it('erro do servidor vira ApiError', async () => {
+      fetchMock.mockResolvedValue(jsonResponse(404, { error: 'not_found' }));
+      await expect(setFavorite('x', false)).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
   describe('listEpisodes', () => {
     async function urlFor(params: Parameters<typeof listEpisodes>[0]): Promise<string> {
       fetchMock.mockReset();
@@ -89,6 +106,13 @@ describe('api do PWA', () => {
       expect(await urlFor({ topicId: 'abc-123', q: '  física quântica ' })).toBe(
         '/api/episodes?topicId=abc-123&q=f%C3%ADsica+qu%C3%A2ntica',
       );
+    });
+    it('favorite=true combina com os outros filtros; false/omitido não envia nada', async () => {
+      expect(await urlFor({ favorite: true })).toBe('/api/episodes?favorite=true');
+      expect(await urlFor({ favorite: true, status: 'unheard', q: 'x' })).toBe(
+        '/api/episodes?status=unheard&favorite=true&q=x',
+      );
+      expect(await urlFor({ favorite: false })).toBe('/api/episodes');
     });
     it('caracteres especiais da busca são escapados', async () => {
       expect(await urlFor({ q: 'a&b=c#d%' })).toBe('/api/episodes?q=a%26b%3Dc%23d%25');

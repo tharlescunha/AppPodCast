@@ -4,6 +4,7 @@ import { formatDuration, progressPercent } from '../format';
 import { splitHighlight } from '../lib/highlight';
 import { CoverImage } from './CoverImage';
 import { DownloadButton } from './DownloadButton';
+import { FavoriteButton } from './FavoriteButton';
 import { CheckIcon, PlayIcon } from './Icons';
 import { ProgressBar } from './ProgressBar';
 
@@ -59,6 +60,7 @@ export function EpisodeRow({
           {ep.listenStatus === 'inprogress' && <ProgressBar percent={pct} />}
         </span>
       </Link>
+      <FavoriteButton ep={ep} />
       <DownloadButton ep={ep} variant="icon" />
       <button type="button" className="icon-btn play-btn" aria-label={`Reproduzir ${ep.title}`} onClick={() => onPlay(ep)}>
         <PlayIcon />

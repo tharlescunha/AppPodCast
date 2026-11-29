@@ -74,6 +74,8 @@ export const me = () => request<{ username: string }>('/api/auth/me', { noRedire
 export interface HomeData {
   continueListening: EpisodeDTO[];
   newest: EpisodeDTO[];
+  /** "Ouvir depois": publicados favoritados, o mais recente primeiro (máx. 10) */
+  favorites?: EpisodeDTO[];
   topics: TopicDTO[];
   /** episódios publicados sem tema (o card/filtro "Sem tema" só aparece se > 0) */
   noTopicCount?: number;
@@ -85,6 +87,8 @@ export interface ListParams {
   /** uuid do tema, ou 'none' para episódios sem tema */
   topicId?: string;
   q?: string;
+  /** só os favoritos ("Ouvir depois"), do mais recente favoritado para o mais antigo */
+  favorite?: boolean;
   /** aborta a requisição (os downloads automáticos têm tempo máximo por listagem) */
   signal?: AbortSignal;
 }
@@ -97,6 +101,7 @@ export async function listEpisodes(params: ListParams): Promise<EpisodeDTO[]> {
   const qs = new URLSearchParams();
   if (params.status) qs.set('status', params.status);
   if (params.topicId) qs.set('topicId', params.topicId);
+  if (params.favorite) qs.set('favorite', 'true');
   const q = params.q?.trim();
   if (q) qs.set('q', q);
   const query = qs.toString();
@@ -107,6 +112,9 @@ export async function listEpisodes(params: ListParams): Promise<EpisodeDTO[]> {
 }
 export const getEpisode = (id: string, signal?: AbortSignal) =>
   request<EpisodeDTO>(`/api/episodes/${encodeURIComponent(id)}`, { signal });
+/** "Ouvir depois": só o campo `favorite` é enviado (o servidor aceita em qualquer estado do episódio). */
+export const setFavorite = (id: string, favorite: boolean) =>
+  request<EpisodeDTO>(`/api/episodes/${encodeURIComponent(id)}`, { method: 'PATCH', json: { favorite } });
 export const listTopics = () => request<TopicDTO[]>('/api/topics');
 
 export const markHeard = (id: string) =>

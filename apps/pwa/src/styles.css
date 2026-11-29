@@ -494,3 +494,19 @@ img {
 .refresh-note.bad { color: var(--text); }
 .page-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .page-head-row > :first-child { min-width: 0; }
+
+/* Ouvir depois */
+.fav-btn { color: var(--muted); }
+.fav-btn.on, .fav-full.on svg { color: var(--accent); }
+.fav-btn[aria-disabled='true'], .fav-full[aria-disabled='true'] { opacity: 0.6; }
+.fav-full { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.player-top-end { margin-left: auto; }
+.play-all { margin-bottom: 12px; }
+.fav-notice-wrap {
+  position: fixed; left: 16px; right: 16px; z-index: 40; display: flex; justify-content: center; pointer-events: none;
+  bottom: calc(var(--nav-h) + var(--mini-h) + env(safe-area-inset-bottom) + 20px);
+}
+.fav-notice {
+  padding: 10px 16px; border-radius: 999px; background: var(--surface-3); color: var(--text); font-size: 14px; font-weight: 600;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4); text-align: center;
+}

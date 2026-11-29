@@ -13,6 +13,7 @@ import {
   RepeatIcon,
   TextIcon,
 } from '../components/Icons';
+import { FavoriteButton } from '../components/FavoriteButton';
 import { RoteiroSheet, useHistorySheet } from '../components/RoteiroSheet';
 import { SeekBar } from '../components/SeekBar';
 import { SleepSheet } from '../components/SleepSheet';
@@ -119,6 +120,9 @@ export function PlayerScreen() {
           <ChevronDownIcon />
         </button>
         <span className="player-top-title muted">Tocando agora</span>
+        <span className="player-top-end">
+          <FavoriteButton ep={episode} />
+        </span>
       </header>
 
       <div className="player-body">

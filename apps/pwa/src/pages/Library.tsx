@@ -4,9 +4,11 @@ import { useSearchParams } from 'react-router-dom';
 import { home, listEpisodes } from '../api';
 import { RefreshButton } from '../components/RefreshButton';
 import { EpisodeRow } from '../components/EpisodeRow';
-import { SearchIcon } from '../components/Icons';
+import { PlayIcon, SearchIcon } from '../components/Icons';
 import { EmptyState, ErrorState, RowsSkeleton } from '../components/States';
 import { useDebounced, useLoad } from '../hooks';
+import { FAVORITES_PARAM, onlyFavorites, parseFavoritesFilter } from '../lib/favorites';
+import { settledLoad, useFavoriteSnapshot } from '../lib/favoritesApp';
 import { NO_TOPIC_NAME, NO_TOPIC_SLUG, parseTopicFilter, showNoTopic } from '../noTopic';
 import { playEpisode } from '../player/playerStore';
 
@@ -25,18 +27,24 @@ export function Library() {
   const [params, setParams] = useSearchParams();
   const status = parseStatus(params.get('status'));
   const topicFilter = parseTopicFilter(params.get('tema'));
+  const favoritesOnly = parseFavoritesFilter(params.get(FAVORITES_PARAM));
   const [text, setText] = useState('');
   const q = useDebounced(text.trim(), 300);
 
   // useLoad descarta respostas antigas (guarda de sequência): digitar rápido ou trocar de
   // filtro nunca deixa uma resposta lenta sobrescrever a mais recente.
-  const list = useLoad(() => listEpisodes({ status, q, topicId: topicFilter }), [status, q, topicFilter]);
+  const list = useLoad(
+    () => settledLoad(() => listEpisodes({ status, q, topicId: topicFilter, favorite: favoritesOnly })),
+    [status, q, topicFilter, favoritesOnly],
+  );
+  const { overrides } = useFavoriteSnapshot();
   // nomes dos temas e quantos episódios estão sem tema (a opção "Sem tema" só existe se > 0)
-  const meta = useLoad(home, []);
+  const meta = useLoad(() => settledLoad(home), []);
   const topicNames = new Map((meta.data?.topics ?? []).map((t) => [t.id, t.name]));
   const noTopicOption = showNoTopic(meta.data?.noTopicCount) || topicFilter === 'none';
 
-  const items = list.data;
+  // no filtro Favoritos, o que foi desfavoritado agora some da lista (o servidor confirma na próxima leitura)
+  const items = favoritesOnly && list.data ? onlyFavorites(list.data, overrides) : list.data;
   // "Atualizar" recarrega a lista (com o filtro atual) e os nomes dos temas
   const refreshLoad = {
     loading: list.loading || meta.loading,
@@ -46,12 +54,13 @@ export function Library() {
       meta.reload();
     },
   };
-  const searching = q !== '' || status !== undefined || topicFilter !== undefined;
+  const searching = q !== '' || status !== undefined || topicFilter !== undefined || favoritesOnly;
 
-  function setFilter(next: { status?: ListenStatus; tema?: boolean }) {
+  function setFilter(next: { status?: ListenStatus; tema?: boolean; favoritos?: boolean }) {
     const p: Record<string, string> = {};
     if (next.status) p.status = next.status;
     if (next.tema) p.tema = NO_TOPIC_SLUG;
+    if (next.favoritos) p[FAVORITES_PARAM] = '1';
     setParams(p, { replace: true });
   }
 
@@ -86,7 +95,9 @@ export function Library() {
               type="button"
               className={active ? 'chip active' : 'chip'}
               aria-pressed={active}
-              onClick={() => setFilter({ status: f.value || undefined, tema: topicFilter === 'none' })}
+              onClick={() =>
+                setFilter({ status: f.value || undefined, tema: topicFilter === 'none', favoritos: favoritesOnly })
+              }
             >
               {f.label}
             </button>
@@ -94,17 +105,35 @@ export function Library() {
         })}
       </div>
 
-      {noTopicOption && (
-        <div className="chips" role="group" aria-label="Filtrar por tema">
+      <div className="chips" role="group" aria-label="Filtrar por marcação">
+        <button
+          type="button"
+          className={favoritesOnly ? 'chip active' : 'chip'}
+          aria-pressed={favoritesOnly}
+          onClick={() => setFilter({ status, tema: topicFilter === 'none', favoritos: !favoritesOnly })}
+        >
+          Favoritos
+        </button>
+        {noTopicOption && (
           <button
             type="button"
             className={topicFilter === 'none' ? 'chip active' : 'chip'}
             aria-pressed={topicFilter === 'none'}
-            onClick={() => setFilter({ status, tema: topicFilter !== 'none' })}
+            onClick={() => setFilter({ status, tema: topicFilter !== 'none', favoritos: favoritesOnly })}
           >
             {NO_TOPIC_NAME}
           </button>
-        </div>
+        )}
+      </div>
+
+      {favoritesOnly && items && items.length > 0 && (
+        <button
+          type="button"
+          className="btn btn-primary btn-lg play-all"
+          onClick={() => items[0] && playEpisode(items[0], items)}
+        >
+          <PlayIcon /> Reproduzir tudo
+        </button>
       )}
 
       {list.error && !items ? (
@@ -112,10 +141,20 @@ export function Library() {
       ) : !items ? (
         <RowsSkeleton />
       ) : items.length === 0 ? (
-        <EmptyState title={searching ? 'Nenhum episódio encontrado' : 'A biblioteca está vazia'}>
-          {searching
-            ? 'Tente outra busca ou outro filtro.'
-            : 'Os episódios publicados aparecem aqui.'}
+        <EmptyState
+          title={
+            favoritesOnly && !q && status === undefined && topicFilter === undefined
+              ? 'Nenhum favorito ainda'
+              : searching
+                ? 'Nenhum episódio encontrado'
+                : 'A biblioteca está vazia'
+          }
+        >
+          {favoritesOnly && !q && status === undefined && topicFilter === undefined
+            ? 'Toque no coração de um episódio para ouvir depois.'
+            : searching
+              ? 'Tente outra busca ou outro filtro.'
+              : 'Os episódios publicados aparecem aqui.'}
         </EmptyState>
       ) : (
         <ul className={list.loading ? 'ep-list stale' : 'ep-list'}>

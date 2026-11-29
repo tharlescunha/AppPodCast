@@ -8,6 +8,8 @@ import { ProgressBar } from '../components/ProgressBar';
 import { CardsSkeleton, EmptyState, ErrorState, RowsSkeleton } from '../components/States';
 import { TopicCard } from '../components/TopicCard';
 import { useLoad } from '../hooks';
+import { mergeFavorites } from '../lib/favorites';
+import { settledLoad, useFavoriteSnapshot } from '../lib/favoritesApp';
 import { progressPercent } from '../format';
 import { noTopicCard, showNoTopic } from '../noTopic';
 import { playEpisode } from '../player/playerStore';
@@ -45,13 +47,22 @@ function ContinueCard({ ep, list }: { ep: EpisodeDTO; list: EpisodeDTO[] }) {
 }
 
 export function Home() {
-  const { data, error, loading, reload } = useLoad(home, []);
+  const { data, error, loading, reload } = useLoad(() => settledLoad(home), []);
+  const { overrides } = useFavoriteSnapshot();
+  // "Ouvir depois": os favoritos do servidor mais o que foi favoritado agora nas outras seções
+  const favorites = data
+    ? mergeFavorites(data.favorites ?? [], [data.continueListening, data.newest], overrides)
+    : [];
   const topicNames = new Map((data?.topics ?? []).map((t) => [t.id, t.name]));
   // tema sem episódios publicados não tem o que ouvir: não aparece na grade
   const topics = (data?.topics ?? []).filter((t) => t.episodeCount > 0);
   const orphans = data?.noTopicCount ?? 0;
   const empty =
-    data && !data.continueListening.length && !data.newest.length && !topics.length && !showNoTopic(orphans);
+    data &&
+    !data.continueListening.length &&
+    !data.newest.length &&
+    !favorites.length &&
+    !topics.length && !showNoTopic(orphans);
 
   return (
     <div className="page">
@@ -83,6 +94,21 @@ export function Home() {
                 <ul className="h-scroll">
                   {data.continueListening.map((ep) => (
                     <ContinueCard key={ep.id} ep={ep} list={data.continueListening} />
+                  ))}
+                </ul>
+              </section>
+            )}
+            {favorites.length > 0 && (
+              <section aria-labelledby="h-fav">
+                <h2 className="section-title" id="h-fav">Ouvir depois</h2>
+                <ul className="ep-list">
+                  {favorites.map((ep) => (
+                    <EpisodeRow
+                      key={ep.id}
+                      ep={ep}
+                      topicName={ep.topicId ? topicNames.get(ep.topicId) : undefined}
+                      onPlay={(e) => playEpisode(e, favorites)}
+                    />
                   ))}
                 </ul>
               </section>

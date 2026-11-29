@@ -164,3 +164,10 @@ export const RefreshIcon = () => (
     <path d="M20 4.5v4.6h-4.6" />
   </Svg>
 );
+
+/** Coração: contorno (não favorito) ou preenchido (favorito). */
+export const HeartIcon = ({ filled }: { filled: boolean }) => (
+  <Svg fill={filled ? 'currentColor' : 'none'}>
+    <path d="M12 20.2 4.6 13a4.7 4.7 0 0 1 6.6-6.7l.8.8.8-.8a4.7 4.7 0 0 1 6.6 6.7z" />
+  </Svg>
+);

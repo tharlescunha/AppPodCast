@@ -26,6 +26,7 @@ function ep(id: string, version = 'v1', size = 1000, extra: Partial<EpisodeDTO> 
     createdAt: '2026-01-01T00:00:00.000Z',
     progress: null,
     listenStatus: 'unheard',
+    favorite: false,
     ...extra,
   };
 }
