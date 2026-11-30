@@ -37,8 +37,13 @@ export class FakeCache {
       headers: [...res.headers.entries()],
     });
   }
-  async match(req: string | Request): Promise<Response | undefined> {
-    const s = this.entries.get(abs(req));
+  async match(req: string | Request, options?: { ignoreSearch?: boolean }): Promise<Response | undefined> {
+    let s = this.entries.get(abs(req));
+    if (!s && options?.ignoreSearch) {
+      const path = (k: string) => k.split('?')[0];
+      const want = path(abs(req));
+      s = [...this.entries].find(([k]) => path(k) === want)?.[1];
+    }
     if (!s) return undefined;
     return new Response(s.blob, { status: s.status, statusText: s.statusText, headers: s.headers });
   }

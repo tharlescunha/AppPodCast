@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { asCaches, bytesOf, FakeCacheStorage } from './fakes.test-helper';
-import { AUDIO_CACHE, audioCacheKey, respondFromDownloads } from './swAudio';
+import { AUDIO_CACHE, audioCacheKey, handleAudioRequest, respondFromDownloads } from './swAudio';
 
 const ORIGIN = 'https://app.test';
 const URL1 = '/api/episodes/ep-1/audio?v=v1';
@@ -103,5 +103,48 @@ describe('respondFromDownloads', () => {
       expect(res?.status).toBe(206);
       await res!.arrayBuffer();
     }
+  });
+});
+
+describe('handleAudioRequest', () => {
+  const net = (res: Response) => async () => res;
+  const offline = async (): Promise<Response> => {
+    throw new TypeError('Failed to fetch');
+  };
+
+  it('download com a versão pedida: serve do cache sem ir à rede', async () => {
+    const store = await setup();
+    let calls = 0;
+    const res = await handleAudioRequest(req(URL1), asCaches(store), ORIGIN, async () => {
+      calls++;
+      return new Response('rede');
+    });
+    expect(res.status).toBe(200);
+    expect(calls).toBe(0);
+  });
+
+  it('sem rede e sem a versão exata: serve o download desatualizado (mesmo episódio)', async () => {
+    const store = await setup();
+    const res = await handleAudioRequest(req('/api/episodes/ep-1/audio?v=v2'), asCaches(store), ORIGIN, offline);
+    expect(res.status).toBe(200);
+    expect((await res.arrayBuffer()).byteLength).toBe(1000);
+  });
+
+  it('com rede e sem a versão exata: vai à rede, não ao download antigo', async () => {
+    const store = await setup();
+    const res = await handleAudioRequest(
+      req('/api/episodes/ep-1/audio?v=v2'),
+      asCaches(store),
+      ORIGIN,
+      net(new Response('novo', { status: 200 })),
+    );
+    expect(await res.text()).toBe('novo');
+  });
+
+  it('sem rede e sem nenhum download do episódio: o erro de rede segue', async () => {
+    const store = await setup();
+    await expect(
+      handleAudioRequest(req('/api/episodes/ep-2/audio?v=v1'), asCaches(store), ORIGIN, offline),
+    ).rejects.toThrow('Failed to fetch');
   });
 });

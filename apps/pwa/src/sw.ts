@@ -4,7 +4,7 @@ import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from
 import { ExpirationPlugin } from 'workbox-expiration';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { StaleWhileRevalidate } from 'workbox-strategies';
-import { audioCacheKey, respondFromDownloads } from './offline/swAudio';
+import { audioCacheKey, handleAudioRequest } from './offline/swAudio';
 import { COVERS_CACHE, findCoverFallback, isCoverRequest } from './offline/swCovers';
 import { NAV_DENYLIST } from './swRoutes';
 
@@ -38,7 +38,7 @@ const ORIGIN = self.location.origin;
 // disco, com Range (o <audio> exige 206 para arrastar a barra). Fora do cache, vai à rede como
 // veio (o servidor trata Range/If-Range).
 const audioHandler = async ({ request }: { request: Request }): Promise<Response> =>
-  (await respondFromDownloads(request, self.caches, ORIGIN)) ?? fetch(request);
+  handleAudioRequest(request, self.caches, ORIGIN, (r) => fetch(r));
 const isAudio = ({ request }: { request: Request }) => audioCacheKey(request, ORIGIN) !== null;
 registerRoute(isAudio, audioHandler, 'GET');
 registerRoute(isAudio, audioHandler, 'HEAD');

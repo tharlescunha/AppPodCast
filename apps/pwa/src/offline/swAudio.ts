@@ -38,13 +38,14 @@ export async function respondFromDownloads(
   cacheStorage: Pick<CacheStorage, 'open'>,
   origin: string,
   cacheName: string = AUDIO_CACHE,
+  opts: { ignoreSearch?: boolean } = {},
 ): Promise<Response | null> {
   const key = audioCacheKey(request, origin);
   if (key === null) return null;
   try {
     const cache = await cacheStorage.open(cacheName);
     // string, não o Request: o `Range` do pedido não pode participar da busca no cache
-    const cached = await cache.match(origin + key);
+    const cached = await cache.match(origin + key, opts.ignoreSearch ? { ignoreSearch: true } : undefined);
     if (!cached) return null;
     const blob = await cached.blob();
     const type = cached.headers.get('Content-Type') ?? blob.type ?? 'application/octet-stream';
@@ -55,5 +56,27 @@ export async function respondFromDownloads(
     return res;
   } catch {
     return null; // qualquer falha de armazenamento: tenta a rede
+  }
+}
+
+/**
+ * Handler do SW para áudio: download com a versão exata primeiro; depois a rede; e, se a rede
+ * falhar (offline) e não há a versão exata, o download desatualizado do mesmo episódio
+ * (`ignoreSearch`) ainda toca. Com rede, a versão antiga nunca é servida no lugar da nova.
+ */
+export async function handleAudioRequest(
+  request: Request,
+  cacheStorage: Pick<CacheStorage, 'open'>,
+  origin: string,
+  fetchFn: (r: Request) => Promise<Response>,
+): Promise<Response> {
+  const exact = await respondFromDownloads(request, cacheStorage, origin);
+  if (exact) return exact;
+  try {
+    return await fetchFn(request);
+  } catch (err) {
+    const stale = await respondFromDownloads(request, cacheStorage, origin, AUDIO_CACHE, { ignoreSearch: true });
+    if (stale) return stale;
+    throw err;
   }
 }
