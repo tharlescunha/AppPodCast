@@ -359,15 +359,39 @@ describe('troca de áudio: progresso', () => {
     expect(p!.positionSeconds).toBeCloseTo(1.25);
   });
 
-  it('resetProgress: true apaga só o progresso deste episódio', async () => {
+  it('resetProgress: true grava um reset (posição 0, não ouvido, carimbo mais novo) só neste episódio', async () => {
     const a = await makeEpisode({ publish: true });
     const b = await makeEpisode({ publish: true });
-    await withProgress(a.id, 1);
-    await withProgress(b.id, 1);
+    await withProgress(a.id, 1, true);
+    await withProgress(b.id, 1, true);
+    const before = Date.now();
     expect((await replace(a.id, 'novo.mp3', mp3b, { resetProgress: true })).res.statusCode).toBe(200);
-    expect(await t.app.db.select().from(progress).where(eq(progress.episodeId, a.id))).toHaveLength(0);
-    expect(await t.app.db.select().from(progress).where(eq(progress.episodeId, b.id))).toHaveLength(1);
-    expect((await t.app.inject({ method: 'GET', url: `/api/episodes/${a.id}`, headers: headers() })).json().progress).toBeNull();
+    const rows = (await t.app.inject({ method: 'GET', url: '/api/progress', headers: headers() })).json() as Array<{
+      episodeId: string; positionSeconds: number; completed: boolean; clientUpdatedAt: number; playCount: number;
+    }>;
+    const pa = rows.find((r) => r.episodeId === a.id)!;
+    expect(pa).toMatchObject({ positionSeconds: 0, completed: false, playCount: 2 });
+    expect(pa.clientUpdatedAt).toBeGreaterThan(5);
+    expect(pa.clientUpdatedAt).toBeGreaterThanOrEqual(before);
+    expect(rows.find((r) => r.episodeId === b.id)).toMatchObject({ positionSeconds: 1, completed: true, clientUpdatedAt: 5 });
+  });
+
+  it('resetProgress: true nunca recua o carimbo do cliente (relógio do aparelho adiantado)', async () => {
+    const { id } = await makeEpisode({ publish: true });
+    const future = Date.now() + 3_600_000;
+    await t.app.db.insert(progress).values({ episodeId: id, positionSeconds: 1, completed: false, playCount: 0, clientUpdatedAt: future });
+    expect((await replace(id, 'novo.mp3', mp3b, { resetProgress: true })).res.statusCode).toBe(200);
+    const [p] = await t.app.db.select().from(progress).where(eq(progress.episodeId, id));
+    expect(p!.clientUpdatedAt).toBe(future);
+    expect(p!.positionSeconds).toBe(0);
+  });
+
+  it('sem resetProgress um episódio ouvido continua ouvido', async () => {
+    const { id } = await makeEpisode({ publish: true });
+    await withProgress(id, 1, true);
+    expect((await replace(id, 'novo.mp3', mp3b)).res.statusCode).toBe(200);
+    const [p] = await t.app.db.select().from(progress).where(eq(progress.episodeId, id));
+    expect(p).toMatchObject({ completed: true, clientUpdatedAt: 5 });
   });
 });
 

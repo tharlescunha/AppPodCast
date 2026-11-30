@@ -296,7 +296,18 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
           .where(eq(episodes.id, a.episodeId))
           .returning();
         if (a.resetProgress) {
-          await tx.delete(progress).where(eq(progress.episodeId, a.episodeId));
+          // reset gravado (não apagado): o pull do PWA só vê linhas que o servidor devolve, então
+          // uma linha removida nunca limparia a cópia local. Mesma semântica de POST /progress/:id/reset
+          const nowMs = Date.now();
+          await tx
+            .update(progress)
+            .set({
+              positionSeconds: 0,
+              completed: false,
+              clientUpdatedAt: sql`greatest(${nowMs}::bigint, ${progress.clientUpdatedAt})`,
+              lastPlayedAt: new Date(nowMs),
+            })
+            .where(eq(progress.episodeId, a.episodeId));
         } else if (a.durationSeconds !== null) {
           // a posição guardada nunca passa do fim do áudio novo
           await tx
