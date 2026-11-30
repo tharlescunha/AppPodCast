@@ -101,8 +101,9 @@ Preparação: tenha 3 episódios publicados no mesmo tema (um deles com mais de 
 - [ ] **5.5 Apagar no painel.** No computador, apague um episódio que está baixado. No celular, com rede, abra o app e espere alguns segundos.
   Esperado: o episódio some da lista e dos Downloads; se estava tocando, o player pula para o próximo.
   Observado: ______________________________________________
-- [ ] **5.6 Áudio novo de um episódio baixado.** O painel não tem "trocar áudio" no episódio: o áudio de um episódio nunca muda depois do envio. Para simular, abra o episódio baixado no painel, anote o título, exclua-o e envie o arquivo corrigido com o mesmo título e tema (vira outro episódio). No celular, com rede, abra o app.
-  Esperado: o download do episódio excluído some e o novo aparece na lista para baixar. (O botão "Atualizar download" só aparece se o servidor trocar o `audioVersion` de um mesmo episódio, o que hoje só ocorre por intervenção no banco; se quiser testá-lo, avise para criarmos um jeito.)
+- [ ] **5.6 Trocar o áudio de um episódio baixado.** No painel, abra o episódio que está baixado no celular, use **Trocar áudio…** e envie um MP3 diferente. No celular, com rede, abra o app.
+  Esperado: o episódio mostra a ação **Atualizar**; sem rede, o arquivo antigo continua tocando a partir da página Downloads; no Wi-Fi com download automático ligado, o arquivo novo é baixado sozinho e a ação some. Repita marcando **Zerar o progresso de escuta**: o episódio aparece como não ouvido no celular (sem badge de ouvido ou em andamento). Repita com um WAV: o episódio mostra "em atualização" e o download existente não é removido.
+  Limitação conhecida: sem rede, um download desatualizado numa fila montada com dados novos (Início ou tema) diz "Sem conexão" nesse item até ser atualizado; pela página Downloads ele toca normalmente.
   Observado: ______________________________________________
 - [ ] **5.7 RISCO iOS: remoção pelo sistema.** Deixe o app sem uso por alguns dias (ou limpe os dados do Safari) e abra Downloads.
   Esperado: itens apagados pelo iOS aparecem como "Download removido pelo sistema" com Baixar de novo (que pergunta antes). Anote quanto tempo levou até acontecer.
@@ -228,6 +229,36 @@ Preparação: no painel, em Ajustes, ligue o Feed RSS privado e copie o endereç
   Observado: ______________________________________________
 - [ ] **14.4 Reordenar temas e "Sem tema" no app.** No painel, mude a ordem dos temas e deixe um episódio publicado sem tema. Abra o app no celular (atualize).
   Esperado: a Biblioteca mostra os temas na nova ordem; o episódio sem tema aparece em **Sem tema** e toca normalmente; a ordem dos episódios dentro do tema também segue o painel (e o avanço automático do item 4.1 usa essa ordem).
+  Observado: ______________________________________________
+
+## 15. Fase 3: favoritos, temas e escuta
+
+- [ ] **15.1 Favoritos em dois aparelhos.** Favorite um episódio no celular e abra o app em outro aparelho (ou no computador) com a mesma conta.
+  Esperado: depois de recarregar, o episódio aparece em **Ouvir depois** no outro aparelho; desfavoritar vale nos dois.
+  Observado: ______________________________________________
+- [ ] **15.2 Marcar tema inteiro offline.** Sem rede, abra um tema e abra **Mais ações** e use **Marcar todos como ouvidos** (depois **não ouvidos**). Volte a conectar.
+  Esperado: sem rede aparece o texto "na fila"; ao reconectar a fila é enviada e os episódios mostram o estado novo, também em outro aparelho.
+  Observado: ______________________________________________
+- [ ] **15.3 Episódio tocando fica protegido.** Com um episódio do tema tocando, marque o tema inteiro como ouvidos ou não ouvidos.
+  Esperado: o episódio que está tocando não muda de estado nem perde a posição.
+  Observado: ______________________________________________
+- [ ] **15.4 RISCO iOS: velocidade por tema e avanço entre temas.** Defina velocidades diferentes em dois temas, toque o último episódio do primeiro com a tela bloqueada e deixe avançar para o outro tema.
+  Esperado: a velocidade muda sozinha para a do novo tema, sem precisar tocar na tela.
+  Observado: ______________________________________________
+- [ ] **15.5 Usar em todos os temas.** Mude a velocidade de um tema e toque em **Usar em todos os temas**.
+  Esperado: todos os temas passam a tocar nessa velocidade.
+  Observado: ______________________________________________
+- [ ] **15.6 Botão de atualizar e "Atualizado".** Toque no botão de atualizar no topo do app instalado.
+  Esperado: aparece o aviso **Atualizado** e ele não fica escondido sob o notch/ilha dinâmica.
+  Observado: ______________________________________________
+- [ ] **15.7 Estatísticas com tela bloqueada e 1,5x.** Ouça 10 minutos a 1,5x com a tela bloqueada e abra **Sua escuta**.
+  Esperado: conta cerca de 15 minutos de áudio (tempo de áudio, não de relógio).
+  Observado: ______________________________________________
+- [ ] **15.8 "Sua escuta" em 375 px.** Abra a tela em um aparelho estreito (ou janela de 375 px) com temas de nomes bem longos.
+  Esperado: sem rolagem horizontal; nomes longos quebram ou são cortados com reticências sem empurrar os valores.
+  Observado: ______________________________________________
+- [ ] **15.9 Capa 1400 no feed.** Assine o feed no Apple Podcasts e no Pocket Casts, com uma capa de 1400 px no canal e um episódio sem capa própria dentro de um tema com capa.
+  Esperado: o canal mostra a capa padrão; o episódio herda a capa do tema; as imagens carregam nos dois apps.
   Observado: ______________________________________________
 
 ## Resultado
