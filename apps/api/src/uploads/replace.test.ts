@@ -255,6 +255,32 @@ describe('troca de áudio: extensão diferente', () => {
     expect(ep.durationSeconds).toBeLessThan(1.6); // 1 s do wav, não 2 s do m4a antigo
   });
 
+  it('publicado -> wav que falha -> erro -> trocar por mp3 continua publicado', async () => {
+    const { id } = await makeEpisode({ publish: true });
+    expect((await replace(id, 'novo.wav', wav)).res.statusCode).toBe(200);
+    await writeFile(join(audioDir(), `${id}.wav`), Buffer.from('isto nao e um wav'));
+    const worker = startConvertWorker(t.app.db, t.app.config, { intervalMs: 0 });
+    await worker.runOnce();
+    await worker.stop();
+    expect(await getEp(id)).toMatchObject({ state: 'error', restoreState: 'published' });
+    expect((await replace(id, 'outro.mp3', mp3b)).res.statusCode).toBe(200);
+    expect(await getEp(id)).toMatchObject({ state: 'published', restoreState: null, errorMessage: null });
+  });
+
+  it('publicado -> wav que falha -> erro -> trocar por wav termina publicado após converter', async () => {
+    const { id } = await makeEpisode({ publish: true });
+    expect((await replace(id, 'novo.wav', wav)).res.statusCode).toBe(200);
+    await writeFile(join(audioDir(), `${id}.wav`), Buffer.from('isto nao e um wav'));
+    const worker = startConvertWorker(t.app.db, t.app.config, { intervalMs: 0 });
+    await worker.runOnce();
+    expect(await getEp(id)).toMatchObject({ state: 'error', restoreState: 'published' });
+    expect((await replace(id, 'outro.wav', wav)).res.statusCode).toBe(200);
+    expect(await getEp(id)).toMatchObject({ state: 'processing', restoreState: 'published' });
+    await worker.runOnce();
+    await worker.stop();
+    expect(await getEp(id)).toMatchObject({ state: 'published', restoreState: null });
+  });
+
   it('conversão que falha deixa erro; o retry ainda restaura o estado anterior', async () => {
     const { id } = await makeEpisode({ publish: true });
     // wav com cabeçalho válido o bastante para o ffprobe e corrompido para o ffmpeg não é

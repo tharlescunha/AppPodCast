@@ -280,6 +280,8 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
         if (!locked) return { refusal: null };
         if (!REPLACEABLE.has(locked.state)) return { refusal: locked.state };
         const needsProcessing = NEEDS_PROCESSING.has(a.ext);
+        // como o retry: um episódio em erro volta ao estado lembrado (restore_state), não a rascunho
+        const prior = (locked.state === 'error' ? (locked.restoreState ?? 'draft') : locked.state) as 'draft' | 'published';
         const [row] = await tx
           .update(episodes)
           .set({
@@ -288,8 +290,8 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
             sizeBytes: a.size,
             durationSeconds: a.durationSeconds,
             audioVersion: a.audioVersion,
-            state: needsProcessing ? 'processing' : locked.state === 'error' ? 'draft' : locked.state,
-            restoreState: needsProcessing ? (locked.state === 'published' ? 'published' : 'draft') : null,
+            state: needsProcessing ? 'processing' : prior,
+            restoreState: needsProcessing ? prior : null,
             errorMessage: null,
             updatedAt: new Date(),
           })
