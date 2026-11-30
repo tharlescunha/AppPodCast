@@ -82,6 +82,8 @@ describe('API de estatísticas de escuta', () => {
       payload: payload as object,
     });
   const get = (qs = '') => t.app.inject({ method: 'GET', url: `/api/stats/listening${qs}`, headers: { cookie } });
+  // today()/dayAgo() são datas UTC: o padrão do servidor (America/Sao_Paulo) discordaria entre 21h e 0h de Brasília
+  const getUtc = (qs = '') => get(qs ? `${qs}&tz=UTC` : '?tz=UTC');
   const batch = (entries: unknown[], batchId = randomUUID()) => ({ batchId, entries });
   const dayAgo = (n: number) => {
     const d = new Date();
@@ -182,7 +184,7 @@ describe('API de estatísticas de escuta', () => {
     const again = await post(body);
     expect(again.statusCode).toBe(200);
     expect(again.json()).toEqual({ ok: true, duplicate: true });
-    expect((await get()).json<ListeningStatsDTO>().totalSeconds).toBe(100);
+    expect((await getUtc()).json<ListeningStatsDTO>().totalSeconds).toBe(100);
   });
 
   it('lotes simultâneos com o mesmo batchId somam uma vez só', async () => {
@@ -190,7 +192,7 @@ describe('API de estatísticas de escuta', () => {
     const rs = await Promise.all([post(body), post(body), post(body)]);
     expect(rs.map((r) => r.statusCode)).toEqual([200, 200, 200]);
     expect(rs.filter((r) => r.json().duplicate).length).toBe(2);
-    expect((await get()).json<ListeningStatsDTO>().totalSeconds).toBe(40);
+    expect((await getUtc()).json<ListeningStatsDTO>().totalSeconds).toBe(40);
   });
 
   it('lotes com mais de 60 dias são esquecidos na próxima escrita', async () => {
@@ -218,7 +220,7 @@ describe('API de estatísticas de escuta', () => {
     const tp = await makeTopic('Química');
     await post(batch([entry(today(), 120, tp.id)]));
     await t.app.db.delete(topics).where(eq(topics.id, tp.id));
-    const dto = (await get()).json<ListeningStatsDTO>();
+    const dto = (await getUtc()).json<ListeningStatsDTO>();
     expect(dto.totalSeconds).toBe(120);
     expect(dto.topics).toEqual([{ topicId: null, name: 'Sem tema', seconds: 120 }]);
     // e o dia/tema nulo continua somando na mesma linha
@@ -259,7 +261,7 @@ describe('API de estatísticas de escuta', () => {
     const a = await makeTopic('A');
     const b = await makeTopic('B');
     await post(batch([entry(dayAgo(1), 600, a.id), entry(dayAgo(3), 1200, b.id), entry(today(), 30)]));
-    const dto = (await get('?days=7')).json<ListeningStatsDTO>();
+    const dto = (await getUtc('?days=7')).json<ListeningStatsDTO>();
     expect(dto.days).toHaveLength(7);
     expect(dto.days.map((d) => d.day)).toEqual([...dto.days.map((d) => d.day)].sort());
     expect(dto.days.at(-1)).toEqual({ day: today(), seconds: 30 });
@@ -276,7 +278,7 @@ describe('API de estatísticas de escuta', () => {
     const a = await makeTopic('A');
     const entries = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => entry(dayAgo(i), 120, a.id));
     await post(batch(entries));
-    const dto = (await get('?days=3')).json<ListeningStatsDTO>();
+    const dto = (await getUtc('?days=3')).json<ListeningStatsDTO>();
     expect(dto.days).toHaveLength(3);
     expect(dto.totalSeconds).toBe(360);
     expect(dto.topics).toEqual([{ topicId: a.id, name: 'A', seconds: 360 }]);
@@ -284,7 +286,7 @@ describe('API de estatísticas de escuta', () => {
   });
 
   it('GET: sem dados', async () => {
-    const dto = (await get()).json<ListeningStatsDTO>();
+    const dto = (await getUtc()).json<ListeningStatsDTO>();
     expect(dto).toMatchObject({ topics: [], totalSeconds: 0, streakDays: 0 });
     expect(dto.days).toHaveLength(30);
   });
